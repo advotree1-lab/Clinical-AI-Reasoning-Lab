@@ -4,6 +4,7 @@ import { ResearchEventType } from '../types';
 interface UseCaseActiveTimerOptions {
   caseId: string | undefined;
   isLocked: boolean;
+  isPaused?: boolean;
   isDemoMode: boolean;
   onOpenCase?: (caseId: string) => Promise<void> | void;
   onHeartbeatTimer?: (caseId: string, deltaSeconds: number) => Promise<void> | void;
@@ -23,12 +24,13 @@ export interface LocalCaseTimingSnapshot {
 /**
  * Visibility-aware foreground active-time tracker per case.
  * - Opens case session on mount / case change
- * - Counts active foreground seconds only when document.visibilityState === 'visible'
+ * - Counts active foreground seconds only when document.visibilityState === 'visible' and not paused
  * - Flushes heartbeats every 10s, on visibility hide, pagehide, case change, and manual flush()
  */
 export function useCaseActiveTimer({
   caseId,
   isLocked,
+  isPaused = false,
   isDemoMode,
   onOpenCase,
   onHeartbeatTimer,
@@ -39,13 +41,15 @@ export function useCaseActiveTimer({
   const onOpenRef = useRef(onOpenCase);
   const onHeartbeatRef = useRef(onHeartbeatTimer);
   const onLogEventRef = useRef(onLogEvent);
+  const isPausedRef = useRef(isPaused);
 
   onOpenRef.current = onOpenCase;
   onHeartbeatRef.current = onHeartbeatTimer;
   onLogEventRef.current = onLogEvent;
+  isPausedRef.current = isPaused;
 
   const flushDelta = useCallback(async (targetCaseId: string | undefined) => {
-    if (!targetCaseId) return;
+    if (!targetCaseId || isPausedRef.current) return;
     const delta = pendingDeltaRef.current;
     if (delta <= 0) return;
     pendingDeltaRef.current = 0;
@@ -74,7 +78,7 @@ export function useCaseActiveTimer({
       existing.lastOpenedAt = nowIso;
     }
 
-    if (!isLocked) {
+    if (!isLocked && !isPausedRef.current) {
       void onOpenRef.current?.(caseId);
     }
 
@@ -83,6 +87,7 @@ export function useCaseActiveTimer({
     }
 
     const intervalId = window.setInterval(() => {
+      if (isPausedRef.current) return;
       if (document.visibilityState === 'visible') {
         pendingDeltaRef.current += 1;
         if (localStatsRef.current[caseId]) {
@@ -95,6 +100,7 @@ export function useCaseActiveTimer({
     }, 1000);
 
     const handleVisibilityChange = () => {
+      if (isPausedRef.current) return;
       if (document.visibilityState === 'hidden') {
         void flushDelta(caseId);
         onLogEventRef.current?.('tab_hidden', caseId, { isDemoMode });
@@ -104,6 +110,7 @@ export function useCaseActiveTimer({
     };
 
     const handlePageHide = () => {
+      if (isPausedRef.current) return;
       void flushDelta(caseId);
       onLogEventRef.current?.('page_exit_beacon', caseId, { isDemoMode });
     };
@@ -115,7 +122,9 @@ export function useCaseActiveTimer({
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
-      void flushDelta(caseId);
+      if (!isPausedRef.current) {
+        void flushDelta(caseId);
+      }
     };
   }, [caseId, isLocked, isDemoMode, flushDelta]);
 

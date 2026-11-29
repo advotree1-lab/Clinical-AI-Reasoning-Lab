@@ -34,6 +34,7 @@ interface Stage6AiSimulationProps {
     caseId?: string,
     payload?: Record<string, unknown>
   ) => void;
+  isTimerPaused?: boolean;
 }
 
 interface ChatMessage {
@@ -66,7 +67,8 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   onLogFollowup,
   onSubmitCase,
   onComplete,
-  onLogEvent
+  onLogEvent,
+  isTimerPaused = false
 }) => {
   const [submittedRecords, setSubmittedRecords] = useState<Record<string, AiInteractionRecord>>(() => {
     const map: Record<string, AiInteractionRecord> = {};
@@ -177,6 +179,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   const { flushCurrent, getLocalTiming } = useCaseActiveTimer({
     caseId: currentCase?.id,
     isLocked: isCurrentSubmittedLocked,
+    isPaused: isTimerPaused,
     isDemoMode,
     onOpenCase: handleOpenCaseWithOrder,
     onHeartbeatTimer,

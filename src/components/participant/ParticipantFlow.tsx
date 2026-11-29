@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Check, Lock } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Check, Lock, LogOut } from 'lucide-react';
 import {
   Participant,
   QuestionnaireResponse,
@@ -15,6 +15,10 @@ import { researchStore } from '../../services/researchStore';
 import { buildDisplayedCdssOptions } from '../../utils/cdssOptions';
 import { buildDisplayedVignetteOptions } from '../../utils/vignetteOptions';
 import { isWithdrawnParticipant } from '../../utils/recruitmentStats';
+import {
+  isParticipantCompletedForWithdrawal,
+  shouldInvokeSelfWithdrawRpc
+} from '../../utils/selfWithdrawal';
 import { Stage1Welcome } from './Stage1Welcome';
 import { Stage2Eligibility } from './Stage2Eligibility';
 import { Stage2Consent } from './Stage2Consent';
@@ -35,6 +39,7 @@ interface ParticipantFlowProps {
   initialSupervisedHandoffToken?: string | null;
   initialReferralValidation?: RecruitmentTokenValidation | null;
   onCompleteReturnToLogin?: () => void;
+  onSelfWithdrawComplete?: () => void;
 }
 
 const REFERRAL_SESSION_STORAGE_KEY = 'carl_referral_token_v1';
@@ -65,7 +70,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   initialReferralToken = undefined,
   initialSupervisedHandoffToken = undefined,
   initialReferralValidation = null,
-  onCompleteReturnToLogin
+  onCompleteReturnToLogin,
+  onSelfWithdrawComplete
 }) => {
   const [stage, setStage] = useState<number>(1);
   const [eligibilityConfirmed, setEligibilityConfirmed] = useState<boolean>(false);
@@ -82,6 +88,14 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   const [isRestoringSession, setIsRestoringSession] = useState<boolean>(false);
   const [isSubmittingStage, setIsSubmittingStage] = useState<boolean>(false);
   const [stageError, setStageError] = useState<string | null>(null);
+
+  const [showSelfWithdrawConfirm, setShowSelfWithdrawConfirm] = useState<boolean>(false);
+  const [isSelfWithdrawing, setIsSelfWithdrawing] = useState<boolean>(false);
+  const [selfWithdrawError, setSelfWithdrawError] = useState<string | null>(null);
+  const [selfWithdrawSignOutError, setSelfWithdrawSignOutError] = useState<string | null>(null);
+  const [isRetryingSignOut, setIsRetryingSignOut] = useState<boolean>(false);
+  const [hasSelfWithdrawn, setHasSelfWithdrawn] = useState<boolean>(false);
+  const selfWithdrawLockRef = useRef<boolean>(false);
 
   const [referralToken, setReferralToken] = useState<string | null>(() => {
     if (initialReferralToken !== undefined) return initialReferralToken;
@@ -125,6 +139,11 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   const postAiCases = cases.filter(c => c.stage === 'post_ai');
 
   useEffect(() => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) {
+      setIsRestoringSession(false);
+      return;
+    }
+
     let active = true;
     setStageError(null);
 
@@ -153,7 +172,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     (async () => {
       try {
         const snapshot = await researchStore.restoreLiveSession();
-        if (!active) return;
+        if (!active || selfWithdrawLockRef.current) return;
 
         if (snapshot) {
           const p = snapshot.participant;
@@ -180,9 +199,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           if (referralToken) {
             try {
               const validation = await researchStore.validateReferralToken(referralToken);
-              if (active) setReferralValidation(validation);
+              if (active && !selfWithdrawLockRef.current) setReferralValidation(validation);
             } catch {
-              if (active) {
+              if (active && !selfWithdrawLockRef.current) {
                 setReferralValidation({
                   isValid: false,
                   researcherCode: null,
@@ -192,6 +211,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
               }
             }
           }
+          if (!active || selfWithdrawLockRef.current) return;
           setEligibilityConfirmed(false);
           setConsentConfirmed(false);
           setRegistrationConfirmed(false);
@@ -217,7 +237,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     return () => {
       active = false;
     };
-  }, [isDemoMode, referralToken]);
+  }, [isDemoMode, referralToken, hasSelfWithdrawn]);
 
   const logEventSafely = (
     eventType: ResearchEventType,
@@ -226,6 +246,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   ) => {
     if (
       isDemoMode ||
+      selfWithdrawLockRef.current ||
+      hasSelfWithdrawn ||
       !currentParticipant ||
       isWithdrawnParticipant(currentParticipant) ||
       !researchStore.isLiveSupabaseAvailable()
@@ -488,6 +510,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   };
 
   const handleJumpToStage = (targetStage: number) => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn || isSelfWithdrawing) return;
     if (!canAccessStep(targetStage)) {
       setStageError(
         `Stage ${targetStage} is currently locked. Please complete all preceding study stages sequentially first.`
@@ -597,6 +620,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 1 -> 2 (Welcome -> Eligibility)
   const handleBegin = () => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
     setStage(2);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -604,6 +628,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 2 -> 3 (Eligibility -> Consent)
   const handleConfirmEligible = () => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
     setEligibilityConfirmed(true);
     setStage(3);
@@ -612,6 +637,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 3 -> 4 (Consent -> Registration / Section I Respondent Profile)
   const handleConsent = () => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
     setConsentConfirmed(true);
     setStage(4);
@@ -620,6 +646,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 4 -> 5 (Registration Profile Q1-Q5 -> Questionnaire Q6-Q17)
   const handleConfirmRegistration = (draft: RegistrationProfileDraft) => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
     setRegistrationDraft(draft);
     setRegistrationConfirmed(true);
@@ -635,6 +662,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     response: QuestionnaireResponse,
     updatedParticipant?: Participant
   ) => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
 
     if (isDemoMode) {
@@ -706,6 +734,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         let validReferralToken: string | null = null;
         if (referralToken) {
           const freshValidation = await researchStore.validateReferralToken(referralToken);
+          if (selfWithdrawLockRef.current) return;
           setReferralValidation(freshValidation);
           if (!freshValidation.isValid) {
             setStageError(
@@ -733,6 +762,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           referralToken: validReferralToken,
           supervisedHandoffToken: activeHandoffToken
         });
+        if (selfWithdrawLockRef.current) return;
         try {
           sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
           sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
@@ -777,10 +807,12 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         verificationFrequency: response.verificationFrequency,
         institutionalPolicy: response.institutionalPolicy
       });
+      if (selfWithdrawLockRef.current) return;
       setRestoredQuestionnaire(savedQ);
       setRegistrationConfirmed(true);
 
       const refreshed = await researchStore.refreshLiveParticipant(activeParticipant.id);
+      if (selfWithdrawLockRef.current) return;
       if (refreshed) {
         setCurrentParticipant(refreshed);
       } else {
@@ -809,6 +841,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 6 -> 7 (CDSS -> Unaided Clinical Vignettes)
   const handleAiSimulationComplete = async (records: AiInteractionRecord[]) => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
 
     if (records.length < simCases.length) {
@@ -841,7 +874,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     const alreadyPastCdss = currentParticipant.completed || currentParticipant.currentStage >= 6;
     if (!alreadyPastCdss) {
       await researchStore.completeLiveCdssStage(currentParticipant.id);
+      if (selfWithdrawLockRef.current) return;
       const refreshed = await researchStore.refreshLiveParticipant(currentParticipant.id);
+      if (selfWithdrawLockRef.current) return;
       if (refreshed) setCurrentParticipant(refreshed);
       logEventSafely('stage_entered', undefined, { targetStage: 7 });
     }
@@ -851,6 +886,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   // UI Step 7 -> 8 (Unaided Clinical Vignettes -> Debriefing)
   const handlePostAiComplete = async (answers: VignetteAnswerRecord[]) => {
+    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
     setStageError(null);
 
     if (answers.length < postAiCases.length) {
@@ -878,7 +914,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
     if (!currentParticipant.completed) {
       await researchStore.completeLiveVignetteStage(currentParticipant.id);
+      if (selfWithdrawLockRef.current) return;
       const refreshed = await researchStore.refreshLiveParticipant(currentParticipant.id);
+      if (selfWithdrawLockRef.current) return;
       if (refreshed) {
         setCurrentParticipant(refreshed);
       } else {
@@ -903,23 +941,56 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const isParticipantCompleted = isParticipantCompletedForWithdrawal(currentParticipant);
+
+  const handleRetryWithdrawnSignOut = async () => {
+    if (isRetryingSignOut || isDemoMode || !researchStore.isLiveSupabaseAvailable()) return;
+    setIsRetryingSignOut(true);
+    try {
+      await researchStore.resetLiveParticipantSession();
+      setSelfWithdrawSignOutError(null);
+    } catch (err) {
+      setSelfWithdrawSignOutError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to sign out of the temporary anonymous participant session.'
+      );
+    } finally {
+      setIsRetryingSignOut(false);
+    }
+  };
+
   const handleFinishAndReturnToLogin = async () => {
     setStageError(null);
     if (!isDemoMode && researchStore.isLiveSupabaseAvailable()) {
       try {
         await researchStore.resetLiveParticipantSession();
-      } catch {
-        // Ignore signout errors when clearing UI
+        setSelfWithdrawSignOutError(null);
+      } catch (err) {
+        if (hasSelfWithdrawn || selfWithdrawLockRef.current) {
+          setSelfWithdrawSignOutError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to sign out of the temporary anonymous participant session.'
+          );
+          return;
+        }
+        // For post-debriefing return, proceed with clearing UI state
       }
       try {
         sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
         sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
       } catch {
         // Ignore storage errors
       }
       setReferralToken(null);
+      setSupervisedHandoffToken(null);
       setReferralValidation(null);
     }
+    setHasSelfWithdrawn(false);
+    setSelfWithdrawSignOutError(null);
+    selfWithdrawLockRef.current = false;
     setEligibilityConfirmed(false);
     setConsentConfirmed(false);
     setRegistrationConfirmed(false);
@@ -931,6 +1002,98 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     setRestoredVignetteAnswers([]);
     setStage(1);
     onCompleteReturnToLogin?.();
+  };
+
+  const handleOpenSelfWithdrawModal = () => {
+    if (
+      isSelfWithdrawing ||
+      hasSelfWithdrawn ||
+      isParticipantCompleted ||
+      stage >= 8
+    ) {
+      return;
+    }
+    setSelfWithdrawError(null);
+    setShowSelfWithdrawConfirm(true);
+  };
+
+  const handleConfirmSelfWithdraw = async () => {
+    if (isSelfWithdrawing || hasSelfWithdrawn) return;
+    if (isParticipantCompleted) {
+      setSelfWithdrawError('Completed study submissions cannot be withdrawn.');
+      return;
+    }
+
+    selfWithdrawLockRef.current = true;
+    setIsSelfWithdrawing(true);
+    setSelfWithdrawError(null);
+    setSelfWithdrawSignOutError(null);
+
+    try {
+      if (isDemoMode) {
+        if (currentParticipant?.id) {
+          researchStore.removeIncompleteDemoParticipant(currentParticipant.id);
+        }
+      } else if (researchStore.isLiveSupabaseAvailable()) {
+        // Check whether an anonymous Supabase session is active even if participant
+        // state was not yet hydrated locally (e.g., after a failed session restore),
+        // while safely skipping the RPC when no anonymous session exists.
+        const sessionType = await researchStore.getAuthSessionType();
+        if (shouldInvokeSelfWithdrawRpc(Boolean(currentParticipant), sessionType)) {
+          await researchStore.selfWithdrawLiveParticipant();
+        }
+      }
+    } catch (err) {
+      selfWithdrawLockRef.current = false;
+      setSelfWithdrawError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to complete study withdrawal right now. Please try again.'
+      );
+      setIsSelfWithdrawing(false);
+      return;
+    }
+
+    let signOutErrorMessage: string | null = null;
+    if (!isDemoMode && researchStore.isLiveSupabaseAvailable()) {
+      try {
+        await researchStore.resetLiveParticipantSession();
+      } catch (err) {
+        signOutErrorMessage =
+          err instanceof Error
+            ? err.message
+            : 'Unable to sign out of the temporary anonymous participant session.';
+      }
+    }
+
+    try {
+      sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
+      sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+      sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    setReferralToken(null);
+    setSupervisedHandoffToken(null);
+    setReferralValidation(null);
+    setEligibilityConfirmed(false);
+    setConsentConfirmed(false);
+    setRegistrationConfirmed(false);
+    setRegistrationDraft(null);
+    setCurrentParticipant(null);
+    setRestoredQuestionnaire(null);
+    setRestoredAiInteractions([]);
+    setRestoredFollowupEvents([]);
+    setRestoredVignetteAnswers([]);
+    setStageError(null);
+    setShowSelfWithdrawConfirm(false);
+    setSelfWithdrawSignOutError(signOutErrorMessage);
+    setHasSelfWithdrawn(true);
+    setStage(1);
+    onSelfWithdrawComplete?.();
+    setIsSelfWithdrawing(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const stepLabels = [
@@ -968,6 +1131,77 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                 Switch to Demo Cohort Mode
               </button>
             </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (hasSelfWithdrawn) {
+    return (
+      <div className="min-h-[calc(100vh-4rem)] bg-slate-50 py-14 px-4">
+        <div className="max-w-xl mx-auto bg-white rounded-xl border border-slate-200 p-8 shadow-2xs space-y-4">
+          {selfWithdrawSignOutError ? (
+            <>
+              <div className="text-xs font-mono uppercase tracking-wider text-amber-800 font-bold">
+                Study Withdrawal Recorded — Session Sign-Out Incomplete
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">
+                Withdrawn from Study (Sign-Out Action Required)
+              </h2>
+              <p className="text-sm text-slate-700 leading-relaxed">
+                Your withdrawal from the study has been processed, study access is closed, and your incomplete responses have been cleared from research analysis. However, automatic browser session sign-out did not complete cleanly.
+              </p>
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                <strong>Sign-out warning:</strong> {selfWithdrawSignOutError} Please retry sign-out below or close this browser window before sharing this device.
+              </div>
+              <div className="pt-2 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isRetryingSignOut}
+                  onClick={() => void handleRetryWithdrawnSignOut()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                >
+                  {isRetryingSignOut ? 'Retrying Sign-Out...' : 'Retry Sign-Out'}
+                </button>
+                {onCompleteReturnToLogin && (
+                  <button
+                    type="button"
+                    disabled={isRetryingSignOut}
+                    onClick={() => void handleFinishAndReturnToLogin()}
+                    className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Return to Portal Home
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-xs font-mono uppercase tracking-wider text-slate-500 font-bold">
+                Study Withdrawal Confirmed
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">
+                Withdrawn from Study
+              </h2>
+              <p className="text-sm text-slate-700 leading-relaxed">
+                You have successfully withdrawn from the study. Thank you for your time.
+              </p>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Your incomplete responses and temporary session data have been cleared and will not be included in the research dataset or analysis.
+              </p>
+              {onCompleteReturnToLogin && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleFinishAndReturnToLogin()}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Return to Portal Home
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -1083,6 +1317,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     );
   }
 
+  const canSelfWithdrawOnCurrentScreen =
+    stage < 8 && !isParticipantCompleted && !hasSelfWithdrawn;
+
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50/70 pb-16">
       {isDemoMode && (
@@ -1097,62 +1334,121 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         />
       )}
 
-      {/* Top 8-Stage Progress Ribbon with Distinct Completed / Current / Locked / Upcoming States */}
+      {/* Top 8-Stage Progress Ribbon with Persistent Withdraw from Study Action */}
       <div className="bg-white border-b border-slate-200 py-3 px-4 shadow-2xs">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-1.5 overflow-x-auto">
-          {stepLabels.map((label, idx) => {
-            const stepNum = idx + 1;
-            const isCurrent = stage === stepNum;
-            const isUnlocked = canAccessStep(stepNum);
-            const isCompleted = Boolean(stepCompletedMap[stepNum]) && !isCurrent;
-            const isLocked = !isUnlocked;
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
+            {stepLabels.map((label, idx) => {
+              const stepNum = idx + 1;
+              const isCurrent = stage === stepNum;
+              const isUnlocked = canAccessStep(stepNum);
+              const isCompleted = Boolean(stepCompletedMap[stepNum]) && !isCurrent;
+              const isLocked = !isUnlocked;
 
-            return (
-              <button
-                key={label}
-                type="button"
-                disabled={isLocked}
-                title={
-                  isLocked
-                    ? `Complete earlier study steps to unlock Stage ${stepNum}: ${label}`
-                    : `Stage ${stepNum}: ${label}`
-                }
-                onClick={() => handleJumpToStage(stepNum)}
-                className={`flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors ${
-                  isCurrent
-                    ? 'text-teal-900 font-bold bg-teal-50 border-teal-300 shadow-2xs cursor-pointer'
-                    : isCompleted
-                    ? 'text-emerald-800 font-semibold bg-emerald-50/60 border-emerald-200 hover:bg-emerald-50 cursor-pointer'
-                    : isLocked
-                    ? 'text-slate-400 bg-slate-50 border-slate-200/70 cursor-not-allowed opacity-70'
-                    : 'text-slate-700 font-medium bg-white border-slate-200 hover:text-slate-900 hover:bg-slate-50 cursor-pointer'
-                }`}
-              >
-                <div
-                  className={`w-5 h-5 rounded flex items-center justify-center text-[10px] font-mono font-bold shrink-0 ${
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={isLocked}
+                  title={
+                    isLocked
+                      ? `Complete earlier study steps to unlock Stage ${stepNum}: ${label}`
+                      : `Stage ${stepNum}: ${label}`
+                  }
+                  onClick={() => handleJumpToStage(stepNum)}
+                  className={`flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors ${
                     isCurrent
-                      ? 'bg-teal-600 text-white'
+                      ? 'text-teal-900 font-bold bg-teal-50 border-teal-300 shadow-2xs cursor-pointer'
                       : isCompleted
-                      ? 'bg-emerald-600 text-white'
+                      ? 'text-emerald-800 font-semibold bg-emerald-50/60 border-emerald-200 hover:bg-emerald-50 cursor-pointer'
                       : isLocked
-                      ? 'bg-slate-200 text-slate-500'
-                      : 'bg-slate-100 text-slate-700'
+                      ? 'text-slate-400 bg-slate-50 border-slate-200/70 cursor-not-allowed opacity-70'
+                      : 'text-slate-700 font-medium bg-white border-slate-200 hover:text-slate-900 hover:bg-slate-50 cursor-pointer'
                   }`}
                 >
-                  {isCompleted ? (
-                    <Check className="w-3 h-3" />
-                  ) : isLocked ? (
-                    <Lock className="w-2.5 h-2.5" />
-                  ) : (
-                    stepNum
-                  )}
-                </div>
-                <span className="hidden md:inline">{label}</span>
-              </button>
-            );
-          })}
+                  <div
+                    className={`w-5 h-5 rounded flex items-center justify-center text-[10px] font-mono font-bold shrink-0 ${
+                      isCurrent
+                        ? 'bg-teal-600 text-white'
+                        : isCompleted
+                        ? 'bg-emerald-600 text-white'
+                        : isLocked
+                        ? 'bg-slate-200 text-slate-500'
+                        : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    {isCompleted ? (
+                      <Check className="w-3 h-3" />
+                    ) : isLocked ? (
+                      <Lock className="w-2.5 h-2.5" />
+                    ) : (
+                      stepNum
+                    )}
+                  </div>
+                  <span className="hidden md:inline">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {canSelfWithdrawOnCurrentScreen && (
+            <button
+              type="button"
+              onClick={handleOpenSelfWithdrawModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Withdraw from Study</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {showSelfWithdrawConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="withdraw-confirm-title"
+        >
+          <div className="max-w-md w-full bg-white rounded-xl border border-slate-200 shadow-xl p-6 space-y-4">
+            <h3 id="withdraw-confirm-title" className="text-base font-bold text-slate-900">
+              Withdraw from Study
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+              You are about to withdraw from this study. Your incomplete responses will not be submitted for research analysis. Are you sure you want to withdraw?
+            </p>
+            {selfWithdrawError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                {selfWithdrawError}
+              </div>
+            )}
+            <div className="pt-2 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isSelfWithdrawing}
+                onClick={() => {
+                  if (!isSelfWithdrawing) {
+                    setShowSelfWithdrawConfirm(false);
+                    setSelfWithdrawError(null);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                No, Continue Study
+              </button>
+              <button
+                type="button"
+                disabled={isSelfWithdrawing}
+                onClick={() => void handleConfirmSelfWithdraw()}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {isSelfWithdrawing ? 'Withdrawing...' : 'Yes, Withdraw'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {stageError && stage !== 4 && stage !== 5 && (
         <div className="max-w-4xl mx-auto mt-4 px-4">
@@ -1174,7 +1470,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         {stage === 2 && (
           <Stage2Eligibility
             onConfirmEligible={handleConfirmEligible}
-            onBack={() => setStage(1)}
+            onBack={() => {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) setStage(1);
+            }}
             isDemoMode={isDemoMode}
             initialConfirmed={eligibilityConfirmed || Boolean(currentParticipant)}
           />
@@ -1183,7 +1481,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         {stage === 3 && (
           <Stage2Consent
             onConsent={handleConsent}
-            onBack={() => setStage(2)}
+            onBack={() => {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) setStage(2);
+            }}
             protocolNumber={settings.protocolNumber}
             isDemoMode={isDemoMode}
             initialConsented={consentConfirmed || Boolean(currentParticipant)}
@@ -1200,10 +1500,14 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             onConfirmRegistration={handleConfirmRegistration}
             onSubmit={handleQuestionnaireSubmit}
             onContinueNext={() => {
-              setStage(5);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) {
+                setStage(5);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
             }}
-            onBack={() => setStage(3)}
+            onBack={() => {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) setStage(3);
+            }}
             isDemoMode={isDemoMode}
             isSubmitting={isSubmittingStage}
             errorMessage={stageError}
@@ -1221,12 +1525,14 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             registrationDraft={registrationDraft}
             onSubmit={handleQuestionnaireSubmit}
             onContinueNext={() => {
-              if (isStep5Done) {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn && isStep5Done) {
                 setStage(6);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }
             }}
-            onBack={() => setStage(4)}
+            onBack={() => {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) setStage(4);
+            }}
             isDemoMode={isDemoMode}
             isSubmitting={isSubmittingStage}
             errorMessage={stageError}
@@ -1243,31 +1549,38 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             isDemoMode={isDemoMode}
             initialRecords={restoredAiInteractions}
             initialFollowupEvents={restoredFollowupEvents}
+            isTimerPaused={showSelfWithdrawConfirm || isSelfWithdrawing || hasSelfWithdrawn}
             onOpenCase={
               isDemoMode
                 ? undefined
-                : (caseId, displayedOptionOrder) =>
-                    researchStore
+                : (caseId, displayedOptionOrder) => {
+                    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+                    return researchStore
                       .openLiveCaseSession(currentParticipant.id, caseId, displayedOptionOrder)
-                      .then(() => undefined)
+                      .then(() => undefined);
+                  }
             }
             onHeartbeatTimer={
               isDemoMode
                 ? undefined
-                : (caseId, deltaSeconds) =>
-                    researchStore
+                : (caseId, deltaSeconds) => {
+                    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+                    return researchStore
                       .heartbeatLiveCaseTimer(currentParticipant.id, caseId, deltaSeconds)
-                      .then(() => undefined)
+                      .then(() => undefined);
+                  }
             }
             onLogFollowup={
               isDemoMode
                 ? undefined
                 : async (caseId, suggestionId) => {
+                    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
                     const eventId = await researchStore.logLiveCdssFollowup(
                       currentParticipant.id,
                       caseId,
                       suggestionId
                     );
+                    if (selfWithdrawLockRef.current) return;
                     const matchedCase = simCases.find(c => c.id === caseId);
                     const stimulus = matchedCase?.aiStimulus;
                     const fallbackPrompt =
@@ -1298,6 +1611,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onSubmitCase={async (input) => {
+              if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
               if (isDemoMode) {
                 const nowIso = new Date().toISOString();
                 const demoRec: AiInteractionRecord = {
@@ -1326,6 +1640,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                 return demoRec;
               }
               const saved = await researchStore.submitLiveAiInteraction(input);
+              if (selfWithdrawLockRef.current) return;
               setRestoredAiInteractions(prev => [
                 ...prev.filter(r => r.caseId !== saved.caseId),
                 saved
@@ -1344,23 +1659,29 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             participant={currentParticipant}
             isDemoMode={isDemoMode}
             initialAnswers={restoredVignetteAnswers}
+            isTimerPaused={showSelfWithdrawConfirm || isSelfWithdrawing || hasSelfWithdrawn}
             onOpenCase={
               isDemoMode
                 ? undefined
-                : (caseId, displayedOptionOrder) =>
-                    researchStore
+                : (caseId, displayedOptionOrder) => {
+                    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+                    return researchStore
                       .openLiveCaseSession(currentParticipant.id, caseId, displayedOptionOrder)
-                      .then(() => undefined)
+                      .then(() => undefined);
+                  }
             }
             onHeartbeatTimer={
               isDemoMode
                 ? undefined
-                : (caseId, deltaSeconds) =>
-                    researchStore
+                : (caseId, deltaSeconds) => {
+                    if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+                    return researchStore
                       .heartbeatLiveCaseTimer(currentParticipant.id, caseId, deltaSeconds)
-                      .then(() => undefined)
+                      .then(() => undefined);
+                  }
             }
             onSubmitCase={async (input) => {
+              if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
               if (isDemoMode) {
                 const nowIso = new Date().toISOString();
                 const demoAns: VignetteAnswerRecord = {
@@ -1387,6 +1708,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                 return demoAns;
               }
               const saved = await researchStore.submitLiveVignetteAnswer(input);
+              if (selfWithdrawLockRef.current) return;
               setRestoredVignetteAnswers(prev => [
                 ...prev.filter(r => r.caseId !== saved.caseId),
                 saved
@@ -1415,8 +1737,10 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             )}
             vignettesTotalCount={postAiCases.length || 6}
             onRepeatStudyFlow={() => {
-              setStage(1);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) {
+                setStage(1);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
             }}
             onCompleteReturnToLogin={() => void handleFinishAndReturnToLogin()}
             protocolNumber={settings.protocolNumber}

@@ -537,6 +537,37 @@ class ResearchStore {
     localStorage.setItem(DEMO_PARTICIPANTS_KEY, JSON.stringify(list));
     return updated;
   }
+
+  public selfWithdrawLiveParticipant() {
+    return supabaseResearchService.participantSelfWithdraw();
+  }
+
+  public removeIncompleteDemoParticipant(participantId: string): boolean {
+    if (!participantId) return false;
+    const participants = this.getParticipants(true);
+    const target = participants.find(p => p.id === participantId);
+    if (!target) return false;
+    if (target.completed || target.completionStatus === 'completed') {
+      throw new Error('Completed study submissions cannot be self-withdrawn.');
+    }
+
+    const nextParticipants = participants.filter(p => p.id !== participantId);
+    const nextQuestionnaires = this.getQuestionnaires(true).filter(
+      q => q.participantId !== participantId
+    );
+    const nextAiInteractions = this.getAiInteractions(true).filter(
+      r => r.participantId !== participantId
+    );
+    const nextVignettes = this.getVignetteAnswers(true).filter(
+      v => v.participantId !== participantId
+    );
+
+    localStorage.setItem(DEMO_PARTICIPANTS_KEY, JSON.stringify(nextParticipants));
+    localStorage.setItem(DEMO_QUESTIONNAIRES_KEY, JSON.stringify(nextQuestionnaires));
+    localStorage.setItem(DEMO_AI_INTERACTIONS_KEY, JSON.stringify(nextAiInteractions));
+    localStorage.setItem(DEMO_VIGNETTES_KEY, JSON.stringify(nextVignettes));
+    return true;
+  }
 }
 
 export const researchStore = new ResearchStore();

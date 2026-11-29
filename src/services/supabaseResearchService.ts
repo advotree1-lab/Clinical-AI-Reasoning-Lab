@@ -48,6 +48,7 @@ import {
 } from '../types';
 import { PARTICIPANT_DEMO_CASES } from '../data/participantCases';
 import { buildEnrollParticipantRpcPayload } from '../utils/enrollmentAttribution';
+import { parseParticipantSelfWithdrawRpcResponse } from '../utils/selfWithdrawal';
 import { isSupabaseConfigured, requireSupabaseClient, supabaseConfigError } from './supabaseClient';
 
 export interface EnrollParticipantInput {
@@ -928,9 +929,19 @@ export const supabaseResearchService = {
 
   async resetParticipantAuthSession(): Promise<void> {
     const client = requireSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
+    const { data: sessionData, error: sessionError } = await client.auth.getSession();
+    if (sessionError) {
+      throw new Error(
+        sessionError.message || 'Unable to verify temporary participant session during sign-out.'
+      );
+    }
     if (sessionData.session?.user?.is_anonymous) {
-      await client.auth.signOut();
+      const { error: signOutError } = await client.auth.signOut();
+      if (signOutError) {
+        throw new Error(
+          signOutError.message || 'Unable to sign out of the temporary anonymous participant session.'
+        );
+      }
     }
   },
 
@@ -2076,5 +2087,25 @@ export const supabaseResearchService = {
       completionStatus: row.completion_status as ParticipantCompletionStatus,
       restoredAt: row.restored_at ?? null,
     };
+  },
+
+  async participantSelfWithdraw(): Promise<{
+    status: 'withdrawn_deleted' | 'no_enrollment_record';
+    removedParticipantId: string | null;
+    deletedRows: number;
+  }> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('participant_self_withdraw');
+    if (error) {
+      if (isSchemaCompatError(error)) {
+        throw new Error(
+          'Participant self-withdrawal requires applying participant_self_withdrawal_migration.sql to Supabase.'
+        );
+      }
+      throw new Error(
+        error.message || 'Unable to complete study withdrawal right now. Please try again.'
+      );
+    }
+    return parseParticipantSelfWithdrawRpcResponse(data);
   },
 };

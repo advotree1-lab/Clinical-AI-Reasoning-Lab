@@ -30,6 +30,7 @@ interface Stage7PostAiAssessmentProps {
     caseId?: string,
     payload?: Record<string, unknown>
   ) => void;
+  isTimerPaused?: boolean;
 }
 
 interface VignetteFormState {
@@ -50,7 +51,8 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   onHeartbeatTimer,
   onSubmitCase,
   onComplete,
-  onLogEvent
+  onLogEvent,
+  isTimerPaused = false
 }) => {
   const [submittedAnswers, setSubmittedAnswers] = useState<Record<string, VignetteAnswerRecord>>(() => {
     const map: Record<string, VignetteAnswerRecord> = {};
@@ -133,6 +135,7 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   const { flushCurrent, getLocalTiming } = useCaseActiveTimer({
     caseId: currentCase?.id,
     isLocked: isCurrentSubmittedLocked,
+    isPaused: isTimerPaused,
     isDemoMode,
     onOpenCase: handleOpenCaseWithOrder,
     onHeartbeatTimer,

@@ -515,6 +515,23 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleParticipantSelfWithdrawn = () => {
+    try {
+      sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
+      sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+      sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setTeamMember(null);
+    setAuthSessionType('none');
+    setSupervisedToken(null);
+    setSupervisedHandoffToken(null);
+    setSupervisedValidation(null);
+    setParticipantCases([]);
+    updateUrlHashSafely('#/withdrawn', true);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       <Navbar
@@ -572,6 +589,7 @@ export default function App() {
             initialSupervisedHandoffToken={supervisedHandoffToken}
             initialReferralValidation={supervisedValidation}
             onCompleteReturnToLogin={handleParticipantCompleteToLogin}
+            onSelfWithdrawComplete={handleParticipantSelfWithdrawn}
           />
         ) : (
           <Suspense
