@@ -36,8 +36,6 @@ interface VignetteFormState {
   selectedOptionId: string;
   mostLikelyDiagnosis: string;
   customOtherDiagnosis: string;
-  differential1: string;
-  differential2: string;
   redFlags: string;
   nextStep: string;
   confidence: number;
@@ -97,8 +95,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
           : hasOtherOption
           ? ans.mostLikelyDiagnosis
           : '',
-        differential1: ans.differential1,
-        differential2: ans.differential2,
         redFlags: ans.redFlags,
         nextStep: ans.nextStep,
         confidence: ans.confidence
@@ -174,8 +170,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
     selectedOptionId: '',
     mostLikelyDiagnosis: '',
     customOtherDiagnosis: '',
-    differential1: '',
-    differential2: '',
     redFlags: '',
     nextStep: '',
     confidence: 3
@@ -223,9 +217,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
       !a.customOtherDiagnosis.trim()
     ) {
       return 'Please specify your alternative primary diagnosis.';
-    }
-    if (!a.differential1.trim() || !a.differential2.trim()) {
-      return 'Please enter two relevant differential diagnoses before submitting.';
     }
     if (!a.redFlags.trim()) {
       return 'Please identify the critical red flags and risk indicators.';
@@ -288,8 +279,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
           mostLikelyDiagnosis: resolvedDiagnosis,
           selectedOptionId: resolvedOptId || undefined,
           displayedOptionOrder: displayedOptions,
-          differential1: currentAnswer.differential1.trim(),
-          differential2: currentAnswer.differential2.trim(),
           redFlags: currentAnswer.redFlags.trim(),
           nextStep: currentAnswer.nextStep.trim(),
           confidence: currentAnswer.confidence,
@@ -306,8 +295,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
             mostLikelyDiagnosis: demoAnswer.mostLikelyDiagnosis,
             selectedOptionId: resolvedOptId || undefined,
             displayedOptionOrder: displayedOptions,
-            differential1: demoAnswer.differential1,
-            differential2: demoAnswer.differential2,
             redFlags: demoAnswer.redFlags,
             nextStep: demoAnswer.nextStep,
             confidence: demoAnswer.confidence
@@ -324,8 +311,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
         mostLikelyDiagnosis: resolvedDiagnosis,
         selectedOptionId: resolvedOptId || undefined,
         displayedOptionOrder: displayedOptions,
-        differential1: currentAnswer.differential1.trim(),
-        differential2: currentAnswer.differential2.trim(),
         redFlags: currentAnswer.redFlags.trim(),
         nextStep: currentAnswer.nextStep.trim(),
         confidence: currentAnswer.confidence
@@ -553,7 +538,7 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
                   Independent Clinical Formulation
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Unaided independent assessment. Complete all four clinical reasoning criteria.
+                  Unaided independent assessment. Complete all three clinical reasoning criteria.
                 </p>
               </div>
 
@@ -568,8 +553,6 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
                         selectedOptionId: defaultOpt?.optionId || 'opt_1',
                         mostLikelyDiagnosis: defaultOpt?.text || currentCase.mcqOptions[0] || '',
                         customOtherDiagnosis: '',
-                        differential1: 'Alternative acute etiology',
-                        differential2: 'Secondary systemic condition',
                         redFlags: 'Hemodynamic instability, neurological compromise, end-organ dysfunction',
                         nextStep: 'Immediate targeted stabilization and confirmatory diagnostic testing',
                         confidence: 4
@@ -604,10 +587,10 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
               </div>
             )}
 
-            {/* 1. Most Likely Diagnosis */}
+            {/* 1. Select Diagnosis */}
             <div>
               <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-2 font-mono">
-                1. Most Likely Primary Diagnosis
+                1. Select Diagnosis
               </label>
               <div className="space-y-1.5">
                 {displayedOptions.map(opt => {
@@ -660,35 +643,10 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
               )}
             </div>
 
-            {/* 2. Differential Diagnoses */}
+            {/* 2. Red Flags */}
             <div>
               <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5 font-mono">
-                2. Two Relevant Differential Diagnoses (Short Text)
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  disabled={isCurrentSubmittedLocked}
-                  value={currentAnswer.differential1}
-                  onChange={(e) => updateCurrentAnswer('differential1', e.target.value)}
-                  placeholder="Differential 1..."
-                  className="w-full px-3 py-2 rounded border border-slate-300 text-xs text-slate-800 disabled:bg-slate-50"
-                />
-                <input
-                  type="text"
-                  disabled={isCurrentSubmittedLocked}
-                  value={currentAnswer.differential2}
-                  onChange={(e) => updateCurrentAnswer('differential2', e.target.value)}
-                  placeholder="Differential 2..."
-                  className="w-full px-3 py-2 rounded border border-slate-300 text-xs text-slate-800 disabled:bg-slate-50"
-                />
-              </div>
-            </div>
-
-            {/* 3. Red Flags */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5 font-mono">
-                3. Critical Red Flags &amp; Risk Indicators (Short Text)
+                2. Critical Red Flags &amp; Risk Indicators (Short Text)
               </label>
               <input
                 type="text"
@@ -700,10 +658,10 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
               />
             </div>
 
-            {/* 4. Next Step */}
+            {/* 3. Next Step */}
             <div>
               <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5 font-mono">
-                4. Most Appropriate Next Investigation or Management Step (Short Text)
+                3. Most Appropriate Next Investigation or Management Step (Short Text)
               </label>
               <input
                 type="text"
@@ -715,11 +673,11 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
               />
             </div>
 
-            {/* 5. Confidence */}
+            {/* 4. Confidence */}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <label className="text-xs font-semibold text-slate-800 uppercase tracking-wider font-mono">
-                  5. Diagnostic Confidence Rating
+                  4. Diagnostic Confidence Rating
                 </label>
                 <span className="text-xs font-mono font-bold text-slate-900">
                   {currentAnswer.confidence} / 5

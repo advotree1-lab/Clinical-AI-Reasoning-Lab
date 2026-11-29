@@ -240,6 +240,8 @@ interface OperationalParticipantsTableProps {
   currentMember?: ResearchTeamMember | null;
   researcherFilter?: string;
   onResearcherFilterChange?: (value: string) => void;
+  onWithdrawParticipant?: (participantId: string, reason?: string) => Promise<void> | void;
+  onRestoreParticipant?: (participantId: string, reason?: string) => Promise<void> | void;
 }
 
 export const OperationalParticipantsTable: React.FC<OperationalParticipantsTableProps> = ({
@@ -250,11 +252,24 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
   recruitmentLinks = [],
   currentMember = null,
   researcherFilter: controlledResearcherFilter,
-  onResearcherFilterChange
+  onResearcherFilterChange,
+  onWithdrawParticipant,
+  onRestoreParticipant
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [internalResearcherFilter, setInternalResearcherFilter] = useState<string>('all');
+  const [pendingAction, setPendingAction] = useState<{
+    mode: 'withdraw' | 'restore';
+    participantId: string;
+    code: string;
+  } | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const activeResearcherFilter = controlledResearcherFilter ?? internalResearcherFilter;
   const setActiveResearcherFilter = (val: string) => {
@@ -324,7 +339,10 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
             vignettesCompletedAt: p.vignettesCompletedAt,
             lastActivityAt: p.lastActivityAt || p.createdAt,
             createdAt: p.registeredAt || p.createdAt,
-            completedAt: p.completedAt ?? null
+            completedAt: p.completedAt ?? null,
+            withdrawnAt: p.withdrawnAt ?? null,
+            withdrawalReason: p.withdrawalReason ?? null,
+            restoredAt: p.restoredAt ?? null
           };
         })
       : operationalParticipants.map(op => {
@@ -368,7 +386,10 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
             vignettesCompletedAt: op.vignettesCompletedAt ?? null,
             lastActivityAt: op.lastActivityAt,
             createdAt: op.createdAt,
-            completedAt: op.completedAt ?? null
+            completedAt: op.completedAt ?? null,
+            withdrawnAt: op.withdrawnAt ?? null,
+            withdrawalReason: op.withdrawalReason ?? null,
+            restoredAt: op.restoredAt ?? null
           };
         });
 
@@ -415,6 +436,41 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
   const researcherFilterOptions = teamMembers.filter(
     t => t.role === 'researcher' || t.role === 'pi'
   );
+
+  const showActionsColumn = Boolean(onWithdrawParticipant || onRestoreParticipant);
+
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction || isSubmittingAction) return;
+    setIsSubmittingAction(true);
+    setActionFeedback(null);
+    try {
+      if (pendingAction.mode === 'withdraw') {
+        await onWithdrawParticipant?.(pendingAction.participantId, actionReason);
+        setActionFeedback({
+          type: 'success',
+          message: `Participant ${pendingAction.code} marked as Withdrawn / Removed from Study and excluded from completed-study exports and analytics.`
+        });
+      } else {
+        await onRestoreParticipant?.(pendingAction.participantId, actionReason);
+        setActionFeedback({
+          type: 'success',
+          message: `Participant ${pendingAction.code} restored to active incomplete study status.`
+        });
+      }
+      setPendingAction(null);
+      setActionReason('');
+    } catch (err) {
+      setActionFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to update participant withdrawal status. Please try again.'
+      });
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
 
   return (
     <div className="p-5 sm:p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-4">
@@ -467,10 +523,88 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
             <option value="completed">Completed</option>
             <option value="in_progress">In Progress</option>
             <option value="not_started">Not Started</option>
-            <option value="withdrawn">Withdrawn / Incomplete</option>
+            <option value="withdrawn">Withdrawn</option>
           </select>
         </div>
       </div>
+
+      {actionFeedback && (
+        <div
+          className={`p-3 rounded-lg border text-xs font-medium ${
+            actionFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          {actionFeedback.message}
+        </div>
+      )}
+
+      {pendingAction && (
+        <div
+          className={`p-4 rounded-lg border space-y-3 text-xs ${
+            pendingAction.mode === 'withdraw'
+              ? 'bg-rose-50/70 border-rose-200 text-rose-950'
+              : 'bg-teal-50/70 border-teal-200 text-teal-950'
+          }`}
+        >
+          <div>
+            <div className="font-bold text-slate-900">
+              {pendingAction.mode === 'withdraw'
+                ? `Mark ${pendingAction.code} as Withdrawn / Removed from Study`
+                : `Restore ${pendingAction.code} to Active Study`}
+            </div>
+            <p className="text-slate-600 mt-1 leading-relaxed">
+              {pendingAction.mode === 'withdraw'
+                ? 'Marks this incomplete participant as withdrawn, blocks further study submissions, and excludes this participant and all partial responses from completed-study statistics and exports. Attribution and historical audit records remain intact.'
+                : 'Restores this withdrawn incomplete session back to its pre-withdrawal status so it is re-included in active study workflows.'}
+            </p>
+          </div>
+          <div>
+            <input
+              type="text"
+              value={actionReason}
+              onChange={e => setActionReason(e.target.value)}
+              disabled={isSubmittingAction}
+              placeholder={
+                pendingAction.mode === 'withdraw'
+                  ? 'Optional reason (e.g., abandoned midway after Stage 3)...'
+                  : 'Optional restoration note...'
+              }
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 bg-white"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isSubmittingAction}
+              onClick={() => void handleConfirmPendingAction()}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 ${
+                pendingAction.mode === 'withdraw'
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-teal-600 hover:bg-teal-700'
+              }`}
+            >
+              {isSubmittingAction
+                ? 'Updating...'
+                : pendingAction.mode === 'withdraw'
+                ? 'Confirm Withdrawal'
+                : 'Confirm Restore'}
+            </button>
+            <button
+              type="button"
+              disabled={isSubmittingAction}
+              onClick={() => {
+                setPendingAction(null);
+                setActionReason('');
+              }}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">
@@ -491,11 +625,22 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
                 <th className="p-3 font-semibold whitespace-nowrap">Study Progress</th>
                 <th className="p-3 font-semibold whitespace-nowrap">Completion Status</th>
                 <th className="p-3 font-semibold whitespace-nowrap">Date of Completion</th>
+                {showActionsColumn && (
+                  <th className="p-3 font-semibold text-right whitespace-nowrap">Actions</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filtered.map(r => {
                 const st = statusDisplay(r.workflowCategory);
+                const canWithdraw =
+                  Boolean(onWithdrawParticipant) &&
+                  !r.completed &&
+                  r.workflowCategory !== 'withdrawn';
+                const canRestore =
+                  Boolean(onRestoreParticipant) &&
+                  !r.completed &&
+                  r.workflowCategory === 'withdrawn';
                 return (
                   <tr key={r.id} className="hover:bg-slate-50/70">
                     <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
@@ -526,12 +671,56 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
                         </div>
                       )}
                     </td>
-                    <td className="p-3 font-mono whitespace-nowrap">
+                    <td className="p-3 font-mono whitespace-nowrap" title={r.withdrawalReason || undefined}>
                       <span className={st.className}>{st.label}</span>
+                      {r.workflowCategory === 'withdrawn' && r.withdrawnAt && (
+                        <div className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                          {new Date(r.withdrawnAt).toLocaleDateString()}
+                        </div>
+                      )}
                     </td>
                     <td className="p-3 font-mono text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
                       {r.completedAt ? new Date(r.completedAt).toLocaleDateString() : '—'}
                     </td>
+                    {showActionsColumn && (
+                      <td className="p-3 text-right whitespace-nowrap">
+                        {canWithdraw ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionFeedback(null);
+                              setActionReason('');
+                              setPendingAction({
+                                mode: 'withdraw',
+                                participantId: r.id,
+                                code: r.code
+                              });
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition-colors cursor-pointer"
+                          >
+                            Mark Withdrawn
+                          </button>
+                        ) : canRestore ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionFeedback(null);
+                              setActionReason('');
+                              setPendingAction({
+                                mode: 'restore',
+                                participantId: r.id,
+                                code: r.code
+                              });
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded transition-colors cursor-pointer"
+                          >
+                            Restore
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}

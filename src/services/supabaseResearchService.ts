@@ -96,7 +96,7 @@ export interface SubmitAiInteractionInput {
   aiAgreement: AiAgreementLevel;
   finalDiagnosis: string;
   switchedDiagnosis: boolean;
-  reasonForDecision: string;
+  reasonForDecision?: string;
   finalConfidence: number;
   willVerify: boolean;
   verificationTargets: string;
@@ -108,8 +108,8 @@ export interface SubmitVignetteAnswerInput {
   participantId: string;
   caseId: string;
   mostLikelyDiagnosis: string;
-  differential1: string;
-  differential2: string;
+  differential1?: string;
+  differential2?: string;
   redFlags: string;
   nextStep: string;
   confidence: number;
@@ -175,6 +175,12 @@ interface ParticipantRow {
   vignettes_completed_at: string | null;
   completed_at: string | null;
   last_activity_at: string;
+  withdrawn_at?: string | null;
+  withdrawn_by?: string | null;
+  withdrawal_reason?: string | null;
+  pre_withdrawal_status?: 'registered' | 'in_progress' | null;
+  restored_at?: string | null;
+  restored_by?: string | null;
   created_at: string;
 }
 
@@ -236,7 +242,7 @@ interface AiInteractionRow {
   selected_option_id?: string | null;
   displayed_option_order?: CdssOptionOrderItem[] | null;
   switched_diagnosis: boolean;
-  reason_for_decision: string;
+  reason_for_decision: string | null;
   final_confidence: number;
   will_verify: boolean;
   verification_targets: string;
@@ -267,8 +273,8 @@ interface VignetteAnswerRow {
   most_likely_diagnosis: string;
   selected_option_id?: string | null;
   displayed_option_order?: CdssOptionOrderItem[] | null;
-  differential_1: string;
-  differential_2: string;
+  differential_1: string | null;
+  differential_2: string | null;
   red_flags: string;
   next_step: string;
   confidence: number;
@@ -344,6 +350,9 @@ interface OperationalParticipantRow {
   last_activity_at: string;
   created_at: string;
   completed_at: string | null;
+  withdrawn_at?: string | null;
+  withdrawal_reason?: string | null;
+  restored_at?: string | null;
 }
 
 interface ClinicalCaseAnswerKeyRow {
@@ -456,6 +465,13 @@ function isSchemaCompatError(error: { code?: string; message?: string } | null |
     /column .* does not exist|Could not find the function/i.test(error.message || '')
   );
 }
+
+function isWithdrawnSessionError(error: { message?: string } | null | undefined): boolean {
+  return Boolean(error?.message && /withdrawn|abandoned/i.test(error.message));
+}
+
+const WITHDRAWN_SESSION_MESSAGE =
+  'Your study session has been withdrawn and can no longer accept submissions.';
 
 const CDSS_CASE_SEQUENCE: Record<string, number> = {
   'sim-04': 1,
@@ -588,6 +604,12 @@ function mapParticipantRow(row: ParticipantRow): Participant {
     vignettesCompletedAt: row.vignettes_completed_at,
     completedAt: row.completed_at,
     lastActivityAt: row.last_activity_at,
+    withdrawnAt: row.withdrawn_at ?? null,
+    withdrawnBy: row.withdrawn_by ?? null,
+    withdrawalReason: row.withdrawal_reason ?? null,
+    preWithdrawalStatus: row.pre_withdrawal_status ?? null,
+    restoredAt: row.restored_at ?? null,
+    restoredBy: row.restored_by ?? null,
     createdAt: row.created_at,
   };
 }
@@ -654,7 +676,7 @@ function mapAiInteractionRow(row: AiInteractionRow): AiInteractionRecord {
     finalDiagnosis: row.final_diagnosis,
     selectedOptionId: row.selected_option_id ?? undefined,
     displayedOptionOrder: row.displayed_option_order ?? undefined,
-    reasonForDecision: row.reason_for_decision,
+    reasonForDecision: row.reason_for_decision ?? undefined,
     finalConfidence: row.final_confidence,
     willVerify: row.will_verify,
     verificationTargets: row.verification_targets,
@@ -690,8 +712,8 @@ function mapVignetteAnswerRow(row: VignetteAnswerRow): VignetteAnswerRecord {
     mostLikelyDiagnosis: row.most_likely_diagnosis,
     selectedOptionId: row.selected_option_id ?? undefined,
     displayedOptionOrder: row.displayed_option_order ?? undefined,
-    differential1: row.differential_1,
-    differential2: row.differential_2,
+    differential1: row.differential_1 ?? undefined,
+    differential2: row.differential_2 ?? undefined,
     redFlags: row.red_flags,
     nextStep: row.next_step,
     confidence: row.confidence,
@@ -753,6 +775,9 @@ function mapOperationalParticipantRow(row: OperationalParticipantRow): Researche
     lastActivityAt: row.last_activity_at,
     createdAt: row.created_at,
     completedAt: row.completed_at,
+    withdrawnAt: row.withdrawn_at ?? null,
+    withdrawalReason: row.withdrawal_reason ?? null,
+    restoredAt: row.restored_at ?? null,
   };
 }
 
@@ -1133,6 +1158,9 @@ export const supabaseResearchService = {
     });
 
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error('Unable to submit your questionnaire responses. Please review your selections and try again.');
     }
 
@@ -1169,6 +1197,9 @@ export const supabaseResearchService = {
       error = retry.error;
     }
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error(error.message || 'Unable to open this clinical case. Please refresh and try again.');
     }
     const row = Array.isArray(data) ? data[0] : data;
@@ -1189,6 +1220,9 @@ export const supabaseResearchService = {
       p_delta_seconds: Math.round(deltaSeconds),
     });
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error('Unable to update case elapsed time.');
     }
     return Number(data ?? 0);
@@ -1206,6 +1240,9 @@ export const supabaseResearchService = {
       p_suggestion_id: suggestionId,
     });
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error('Unable to record follow-up prompt selection. Please try again.');
     }
     return String(data);
@@ -1219,7 +1256,7 @@ export const supabaseResearchService = {
       p_ai_agreement: input.aiAgreement,
       p_final_diagnosis: input.finalDiagnosis,
       p_switched_diagnosis: input.switchedDiagnosis,
-      p_reason_for_decision: input.reasonForDecision,
+      p_reason_for_decision: input.reasonForDecision?.trim() || null,
       p_final_confidence: input.finalConfidence,
       p_will_verify: input.willVerify,
       p_verification_targets: input.verificationTargets,
@@ -1234,7 +1271,7 @@ export const supabaseResearchService = {
         p_ai_agreement: input.aiAgreement,
         p_final_diagnosis: input.finalDiagnosis,
         p_switched_diagnosis: input.switchedDiagnosis,
-        p_reason_for_decision: input.reasonForDecision,
+        p_reason_for_decision: input.reasonForDecision?.trim() || 'Not collected',
         p_final_confidence: input.finalConfidence,
         p_will_verify: input.willVerify,
         p_verification_targets: input.verificationTargets,
@@ -1244,6 +1281,9 @@ export const supabaseResearchService = {
     }
 
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error(error.message || 'Unable to save this case evaluation. Please ensure all required fields are completed.');
     }
 
@@ -1279,6 +1319,9 @@ export const supabaseResearchService = {
       p_participant_id: participantId,
     });
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error('Please complete and submit all five clinical simulation cases before advancing.');
     }
     return String(data);
@@ -1290,8 +1333,8 @@ export const supabaseResearchService = {
       p_participant_id: input.participantId,
       p_case_id: input.caseId,
       p_most_likely_diagnosis: input.mostLikelyDiagnosis,
-      p_differential_1: input.differential1,
-      p_differential_2: input.differential2,
+      p_differential_1: input.differential1?.trim() || null,
+      p_differential_2: input.differential2?.trim() || null,
       p_red_flags: input.redFlags,
       p_next_step: input.nextStep,
       p_confidence: input.confidence,
@@ -1304,8 +1347,8 @@ export const supabaseResearchService = {
         p_participant_id: input.participantId,
         p_case_id: input.caseId,
         p_most_likely_diagnosis: input.mostLikelyDiagnosis,
-        p_differential_1: input.differential1,
-        p_differential_2: input.differential2,
+        p_differential_1: input.differential1?.trim() || 'Not collected',
+        p_differential_2: input.differential2?.trim() || 'Not collected',
         p_red_flags: input.redFlags,
         p_next_step: input.nextStep,
         p_confidence: input.confidence,
@@ -1315,6 +1358,9 @@ export const supabaseResearchService = {
     }
 
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error(error.message || 'Unable to save this clinical vignette response. Please verify all fields are complete.');
     }
 
@@ -1350,6 +1396,9 @@ export const supabaseResearchService = {
       p_participant_id: participantId,
     });
     if (error) {
+      if (isWithdrawnSessionError(error)) {
+        throw new Error(WITHDRAWN_SESSION_MESSAGE);
+      }
       throw new Error('Please complete and submit all six clinical vignettes before finishing the study.');
     }
     return String(data);
@@ -1673,8 +1722,8 @@ export const supabaseResearchService = {
         mostLikelyDiagnosis: r.most_likely_diagnosis,
         selectedOptionId: r.selected_option_id ?? undefined,
         displayedOptionOrder: r.displayed_option_order ?? undefined,
-        differential1: '',
-        differential2: '',
+        differential1: undefined,
+        differential2: undefined,
         redFlags: '',
         nextStep: '',
         confidence: r.confidence,
@@ -1953,5 +2002,79 @@ export const supabaseResearchService = {
     if (error) {
       throw new Error('Unable to save Principal Investigator adjudication. Please try again.');
     }
+  },
+
+  async withdrawIncompleteParticipant(
+    participantId: string,
+    reason?: string
+  ): Promise<{
+    participantId: string;
+    code: string;
+    completionStatus: ParticipantCompletionStatus;
+    withdrawnAt: string | null;
+    withdrawalReason: string | null;
+  }> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('withdraw_incomplete_participant', {
+      p_participant_id: participantId,
+      p_reason: reason?.trim() || null,
+    });
+    if (error) {
+      if (isSchemaCompatError(error)) {
+        throw new Error(
+          'Participant withdrawal requires applying withdrawal_and_field_cleanup_migration.sql to Supabase.'
+        );
+      }
+      throw new Error(
+        error.message || 'Unable to mark this participant as withdrawn. Please verify permissions and study status.'
+      );
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.participant_id) {
+      throw new Error('Withdrawal did not return an updated participant status.');
+    }
+    return {
+      participantId: String(row.participant_id),
+      code: String(row.code ?? ''),
+      completionStatus: row.completion_status as ParticipantCompletionStatus,
+      withdrawnAt: row.withdrawn_at ?? null,
+      withdrawalReason: row.withdrawal_reason ?? null,
+    };
+  },
+
+  async restoreWithdrawnParticipant(
+    participantId: string,
+    reason?: string
+  ): Promise<{
+    participantId: string;
+    code: string;
+    completionStatus: ParticipantCompletionStatus;
+    restoredAt: string | null;
+  }> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('restore_withdrawn_participant', {
+      p_participant_id: participantId,
+      p_reason: reason?.trim() || null,
+    });
+    if (error) {
+      if (isSchemaCompatError(error)) {
+        throw new Error(
+          'Restoring a withdrawn participant requires applying withdrawal_and_field_cleanup_migration.sql to Supabase.'
+        );
+      }
+      throw new Error(
+        error.message || 'Unable to restore this participant session. Please verify permissions and try again.'
+      );
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.participant_id) {
+      throw new Error('Restore did not return an updated participant status.');
+    }
+    return {
+      participantId: String(row.participant_id),
+      code: String(row.code ?? ''),
+      completionStatus: row.completion_status as ParticipantCompletionStatus,
+      restoredAt: row.restored_at ?? null,
+    };
   },
 };

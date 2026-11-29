@@ -6,6 +6,7 @@ import {
   ClinicalCase,
   GenAiTaskFrequency
 } from '../types';
+import { isWithdrawnParticipant } from '../utils/recruitmentStats';
 
 const TASK_FREQ_SCORE: Record<GenAiTaskFrequency, number> = {
   'Never': 1,
@@ -68,15 +69,24 @@ export interface ResearchAnalyticsSummary {
 }
 
 export function computeAnalytics(
-  participants: Participant[],
-  questionnaires: QuestionnaireResponse[],
-  aiInteractions: AiInteractionRecord[],
-  vignetteAnswers: VignetteAnswerRecord[],
+  allParticipants: Participant[],
+  allQuestionnaires: QuestionnaireResponse[],
+  allAiInteractions: AiInteractionRecord[],
+  allVignetteAnswers: VignetteAnswerRecord[],
   cases: ClinicalCase[]
 ): ResearchAnalyticsSummary {
+  const withdrawnParticipants = allParticipants.filter(p => isWithdrawnParticipant(p));
+  const withdrawnIds = new Set(withdrawnParticipants.map(p => p.id));
+  const abandonedCount = withdrawnParticipants.length;
+
+  const participants = allParticipants.filter(p => !withdrawnIds.has(p.id));
+  const questionnaires = allQuestionnaires.filter(q => !withdrawnIds.has(q.participantId));
+  const aiInteractions = allAiInteractions.filter(r => !withdrawnIds.has(r.participantId));
+  const vignetteAnswers = allVignetteAnswers.filter(v => !withdrawnIds.has(v.participantId));
+
   const totalEnrolled = participants.length;
   if (totalEnrolled === 0) {
-    return getEmptyAnalytics();
+    return { ...getEmptyAnalytics(), abandonedCount };
   }
 
   const completedParticipants = participants.filter(
@@ -84,9 +94,8 @@ export function computeAnalytics(
   );
   const completedCount = completedParticipants.length;
   const registeredCount = participants.filter(p => p.completionStatus === 'registered').length;
-  const abandonedCount = participants.filter(p => p.completionStatus === 'abandoned').length;
   const inProgressCount = participants.filter(
-    p => !p.completed && p.completionStatus !== 'registered' && p.completionStatus !== 'abandoned'
+    p => !p.completed && p.completionStatus !== 'registered'
   ).length;
   const completionRate = Number(((completedCount / totalEnrolled) * 100).toFixed(1));
 

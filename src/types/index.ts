@@ -10,7 +10,8 @@ export type ParticipantCompletionStatus =
   | 'registered'
   | 'in_progress'
   | 'completed'
-  | 'abandoned';
+  | 'abandoned'
+  | 'withdrawn';
 
 export type VignetteScoringStatus =
   | 'pending'
@@ -124,6 +125,12 @@ export interface Participant {
   vignettesCompletedAt?: string | null;
   completedAt?: string | null;
   lastActivityAt?: string;
+  withdrawnAt?: string | null;
+  withdrawnBy?: string | null;
+  withdrawalReason?: string | null;
+  preWithdrawalStatus?: 'registered' | 'in_progress' | null;
+  restoredAt?: string | null;
+  restoredBy?: string | null;
   createdAt: string;
   completed: boolean;
   currentStage: number; // 1 to 7
@@ -322,7 +329,7 @@ export interface AiInteractionRecord {
   finalDiagnosis: string;
   selectedOptionId?: string;
   displayedOptionOrder?: CdssOptionOrderItem[];
-  reasonForDecision: string;
+  reasonForDecision?: string;
   finalConfidence: number; // 1 to 5
   willVerify: boolean;
   verificationTargets: string;
@@ -361,8 +368,8 @@ export interface VignetteAnswerRecord {
   mostLikelyDiagnosis: string;
   selectedOptionId?: string;
   displayedOptionOrder?: CdssOptionOrderItem[];
-  differential1: string;
-  differential2: string;
+  differential1?: string;
+  differential2?: string;
   redFlags: string;
   nextStep: string;
   confidence: number; // 1 to 5
@@ -390,7 +397,9 @@ export type ResearchEventType =
   | 'cdss_submitted'
   | 'vignette_submitted'
   | 'questionnaire_submitted'
-  | 'study_completed';
+  | 'study_completed'
+  | 'participant_withdrawn'
+  | 'participant_restored';
 
 export interface ResearchEventRecord {
   id?: string;
@@ -475,6 +484,9 @@ export interface ResearcherOperationalParticipant {
   lastActivityAt: string;
   createdAt: string;
   completedAt: string | null;
+  withdrawnAt?: string | null;
+  withdrawalReason?: string | null;
+  restoredAt?: string | null;
 }
 
 export interface AiInteractionEvaluation {

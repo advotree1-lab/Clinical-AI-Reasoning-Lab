@@ -20,6 +20,7 @@ import {
 } from '../utils/cdssOptions';
 import { resolveVignetteComparisonView } from '../utils/vignetteOptions';
 import {
+  filterActiveResearchDataset,
   formatRecruitmentLinkStatusLabel,
   getParticipantWorkflowCategory,
   getRecruitmentLinkStatus
@@ -227,7 +228,7 @@ export function buildCdssInteractionsCsvRows(
       displayed_option_order: effectiveOrder
         .map(o => `${o.label}:${o.optionId}(${o.text})`)
         .join(' | '),
-      reason_for_decision: r.reasonForDecision,
+      reason_for_decision: r.reasonForDecision ?? '',
       final_confidence: r.finalConfidence,
       will_verify: r.willVerify ? 1 : 0,
       verification_targets: r.verificationTargets,
@@ -281,8 +282,8 @@ export function buildVignettesCsvRows(
         comparison.displayedOrder.length > 0
           ? comparison.displayedOrder.map(o => `${o.label}:${o.optionId}`).join(' | ')
           : '',
-      differential_1: v.differential1,
-      differential_2: v.differential2,
+      differential_1: v.differential1 ?? '',
+      differential_2: v.differential2 ?? '',
       red_flags: v.redFlags,
       next_step: v.nextStep,
       confidence: v.confidence,
@@ -357,19 +358,28 @@ export function buildResearchEventsCsvRows(
 export function buildMasterDatasetCsvRows(
   input: ResearchExportInput
 ): Record<string, unknown>[] {
+  const activeDataset = filterActiveResearchDataset({
+    participants: input.participants,
+    questionnaires: input.questionnaires,
+    aiInteractions: input.aiInteractions,
+    followupEvents: input.followupEvents,
+    vignetteAnswers: input.vignetteAnswers,
+    assessorScoreHistory: input.assessorScoreHistory ?? [],
+    caseTimers: input.caseTimers ?? [],
+    researchEvents: input.researchEvents
+  });
+
   const {
     participants,
     questionnaires,
     aiInteractions,
     followupEvents,
     vignetteAnswers,
-    assessorScoreHistory = [],
-    caseTimers = [],
-    researchEvents,
-    teamMembers,
-    recruitmentLinks,
-    cases
-  } = input;
+    assessorScoreHistory,
+    caseTimers,
+    researchEvents
+  } = activeDataset;
+  const { teamMembers, recruitmentLinks, cases } = input;
 
   const teamById = new Map(teamMembers.map(t => [t.id, t]));
   const linkById = new Map(recruitmentLinks.map(l => [l.id, l]));
@@ -768,19 +778,41 @@ export function exportMasterDatasetCsv(input: ResearchExportInput): void {
 
 export function buildCompleteExportZipEntries(input: ResearchExportInput): ZipEntryInput[] {
   const suffix = input.isDemoMode ? 'demo' : 'research';
+  const active = filterActiveResearchDataset({
+    participants: input.participants,
+    questionnaires: input.questionnaires,
+    aiInteractions: input.aiInteractions,
+    followupEvents: input.followupEvents,
+    vignetteAnswers: input.vignetteAnswers,
+    assessorScoreHistory: input.assessorScoreHistory ?? [],
+    caseTimers: input.caseTimers ?? [],
+    researchEvents: input.researchEvents
+  });
 
-  const masterRows = buildMasterDatasetCsvRows(input);
-  const participantRows = buildParticipantsCsvRows(input.participants);
-  const questionnaireRows = buildQuestionnairesCsvRows(input.questionnaires);
-  const cdssRows = buildCdssInteractionsCsvRows(input.aiInteractions, input.cases);
-  const followupRows = buildFollowupEventsCsvRows(input.followupEvents);
-  const vignetteRows = buildVignettesCsvRows(input.vignetteAnswers, input.cases);
+  const cleanInput: ResearchExportInput = {
+    ...input,
+    participants: active.participants,
+    questionnaires: active.questionnaires,
+    aiInteractions: active.aiInteractions,
+    followupEvents: active.followupEvents,
+    vignetteAnswers: active.vignetteAnswers,
+    assessorScoreHistory: active.assessorScoreHistory,
+    caseTimers: active.caseTimers,
+    researchEvents: active.researchEvents
+  };
+
+  const masterRows = buildMasterDatasetCsvRows(cleanInput);
+  const participantRows = buildParticipantsCsvRows(cleanInput.participants);
+  const questionnaireRows = buildQuestionnairesCsvRows(cleanInput.questionnaires);
+  const cdssRows = buildCdssInteractionsCsvRows(cleanInput.aiInteractions, cleanInput.cases);
+  const followupRows = buildFollowupEventsCsvRows(cleanInput.followupEvents);
+  const vignetteRows = buildVignettesCsvRows(cleanInput.vignetteAnswers, cleanInput.cases);
   const scoreHistoryRows = buildAssessorScoreHistoryCsvRows(
-    input.assessorScoreHistory ?? [],
-    input.vignetteAnswers
+    cleanInput.assessorScoreHistory ?? [],
+    cleanInput.vignetteAnswers
   );
-  const timerRows = buildCaseTimersCsvRows(input.caseTimers ?? []);
-  const eventRows = buildResearchEventsCsvRows(input.researchEvents);
+  const timerRows = buildCaseTimersCsvRows(cleanInput.caseTimers ?? []);
+  const eventRows = buildResearchEventsCsvRows(cleanInput.researchEvents);
 
   const readmeText = [
     'Clinical AI Reasoning Lab — Complete Research Data Export',

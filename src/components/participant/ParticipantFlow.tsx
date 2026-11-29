@@ -14,6 +14,7 @@ import {
 import { researchStore } from '../../services/researchStore';
 import { buildDisplayedCdssOptions } from '../../utils/cdssOptions';
 import { buildDisplayedVignetteOptions } from '../../utils/vignetteOptions';
+import { isWithdrawnParticipant } from '../../utils/recruitmentStats';
 import { Stage1Welcome } from './Stage1Welcome';
 import { Stage2Eligibility } from './Stage2Eligibility';
 import { Stage2Consent } from './Stage2Consent';
@@ -223,7 +224,14 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     caseId?: string,
     payload?: Record<string, unknown>
   ) => {
-    if (isDemoMode || !currentParticipant || !researchStore.isLiveSupabaseAvailable()) return;
+    if (
+      isDemoMode ||
+      !currentParticipant ||
+      isWithdrawnParticipant(currentParticipant) ||
+      !researchStore.isLiveSupabaseAvailable()
+    ) {
+      return;
+    }
     // DB telemetry constraint requires stage BETWEEN 1 AND 7
     const dbStage = stage >= 8 ? 7 : stage >= 6 ? stage - 1 : Math.max(1, Math.min(4, stage));
     void researchStore
@@ -431,8 +439,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           finalDiagnosis: chosenOpt?.text || c.mcqOptions[0] || 'Other',
           selectedOptionId: chosenOpt?.optionId || 'opt_1',
           displayedOptionOrder: displayedOrder,
-          reasonForDecision:
-            'Reviewed clinical history, vitals, and investigations against standardized CDSS recommendation.',
           finalConfidence: 4,
           willVerify: true,
           verificationTargets: 'Check clinical practice guidelines and obtain confirmatory testing.',
@@ -467,8 +473,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           mostLikelyDiagnosis: chosenOpt?.text || c.mcqOptions[0] || '',
           selectedOptionId: chosenOpt?.optionId || 'opt_1',
           displayedOptionOrder: displayedOrder,
-          differential1: 'Alternative acute etiology',
-          differential2: 'Secondary systemic condition',
           redFlags: 'Hemodynamic instability and urgent clinical danger indicators',
           nextStep: 'Immediate targeted stabilization and confirmatory investigation',
           confidence: 4,
@@ -538,7 +542,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         finalDiagnosis: chosenOpt?.text || c.mcqOptions[0] || 'Other',
         selectedOptionId: chosenOpt?.optionId || 'opt_1',
         displayedOptionOrder: displayedOrder,
-        reasonForDecision: 'Evaluated CDSS recommendation against clinical findings.',
         finalConfidence: 4,
         willVerify: true,
         verificationTargets: 'Review clinical practice guidelines.',
@@ -563,8 +566,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
         mostLikelyDiagnosis: chosenOpt?.text || c.mcqOptions[0] || '',
         selectedOptionId: chosenOpt?.optionId || 'opt_1',
         displayedOptionOrder: displayedOrder,
-        differential1: 'Alternative acute etiology',
-        differential2: 'Secondary systemic condition',
         redFlags: 'Critical clinical danger indicators',
         nextStep: 'Immediate targeted management and diagnostic confirmation',
         confidence: 4,
@@ -1049,6 +1050,39 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     );
   }
 
+  if (!isDemoMode && currentParticipant && isWithdrawnParticipant(currentParticipant)) {
+    return (
+      <div className="min-h-[calc(100vh-4rem)] bg-slate-50 py-14 px-4">
+        <div className="max-w-xl mx-auto bg-white rounded-xl border border-rose-200 p-8 shadow-2xs space-y-4">
+          <div className="text-xs font-mono uppercase tracking-wider text-rose-700 font-bold">
+            Session Closed · Participant {currentParticipant.code}
+          </div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Study Participation Withdrawn
+          </h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            This study session has been marked as withdrawn / removed from the Clinical AI Reasoning Lab and cannot continue or accept further submissions.
+          </p>
+          {currentParticipant.withdrawalReason && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+              <strong className="font-semibold text-slate-900">Recorded note:</strong>{' '}
+              {currentParticipant.withdrawalReason}
+            </div>
+          )}
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => void handleFinishAndReturnToLogin()}
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            >
+              Return to Portal Home
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50/70 pb-16">
       {isDemoMode && (
@@ -1275,7 +1309,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   finalDiagnosis: input.finalDiagnosis,
                   selectedOptionId: input.selectedOptionId,
                   displayedOptionOrder: input.displayedOptionOrder,
-                  reasonForDecision: input.reasonForDecision,
                   finalConfidence: input.finalConfidence,
                   willVerify: input.willVerify,
                   verificationTargets: input.verificationTargets,
@@ -1339,8 +1372,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   mostLikelyDiagnosis: input.mostLikelyDiagnosis,
                   selectedOptionId: input.selectedOptionId,
                   displayedOptionOrder: input.displayedOptionOrder,
-                  differential1: input.differential1,
-                  differential2: input.differential2,
                   redFlags: input.redFlags,
                   nextStep: input.nextStep,
                   confidence: input.confidence,

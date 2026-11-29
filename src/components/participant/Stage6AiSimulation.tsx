@@ -50,7 +50,6 @@ interface CaseEvaluationState {
   finalDiagnosis: string;
   customOtherFinal: string;
   switchedAfterCdss: boolean;
-  reasonForDecision: string;
   finalConfidence: number;
   willVerify: boolean;
   verificationTargets: string;
@@ -99,7 +98,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
         finalDiagnosis: isOptionMatch ? rec.finalDiagnosis : 'Other',
         customOtherFinal: isOptionMatch ? '' : rec.finalDiagnosis,
         switchedAfterCdss: rec.switchedDiagnosis,
-        reasonForDecision: rec.reasonForDecision,
         finalConfidence: rec.finalConfidence,
         willVerify: rec.willVerify,
         verificationTargets: rec.verificationTargets
@@ -241,7 +239,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
     finalDiagnosis: '',
     customOtherFinal: '',
     switchedAfterCdss: false,
-    reasonForDecision: '',
     finalConfidence: 3,
     willVerify: true,
     verificationTargets: ''
@@ -337,7 +334,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   const isCaseStartedOrFilled = (c: ParticipantClinicalCase) => {
     if (submittedRecords[c.id]) return true;
     const ev = evaluations[c.id];
-    return Boolean(ev && ev.reasonForDecision.trim());
+    return Boolean(ev && (ev.finalDiagnosis || ev.selectedOptionId));
   };
 
   const handleSelectCase = async (idx: number) => {
@@ -365,9 +362,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
     if (ev.finalDiagnosis === 'Other' && !ev.customOtherFinal.trim()) {
       return 'Please specify your alternative working diagnosis before submitting this case.';
     }
-    if (!ev.reasonForDecision.trim()) {
-      return 'Please provide your clinical rationale for agreeing, disagreeing, or modifying your diagnosis.';
-    }
     if (ev.willVerify && !ev.verificationTargets.trim()) {
       return 'Please specify what clinical guideline, biomarker, or source you would check to verify this suggestion.';
     }
@@ -381,7 +375,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   ): AiInteractionRecord => {
     const timing = getLocalTiming(c.id);
     const actualFinal = resolveFinalDiagnosis(ev);
-    const rationaleText = ev.reasonForDecision.trim() || 'Reviewed in demo walkthrough';
     const selectedId =
       ev.selectedOptionId || resolveOptionIdFromDiagnosis(c.mcqOptions, actualFinal);
     return {
@@ -393,7 +386,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
       finalDiagnosis: actualFinal,
       selectedOptionId: selectedId,
       displayedOptionOrder: order,
-      reasonForDecision: rationaleText,
       finalConfidence: ev.finalConfidence,
       willVerify: ev.willVerify,
       verificationTargets: ev.willVerify
@@ -433,7 +425,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
         selectedOptionId: selectedId,
         displayedOptionOrder: displayedOptions,
         switchedDiagnosis: currentEval.switchedAfterCdss,
-        reasonForDecision: currentEval.reasonForDecision.trim(),
         finalConfidence: currentEval.finalConfidence,
         willVerify: currentEval.willVerify,
         verificationTargets: currentEval.willVerify
@@ -499,7 +490,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             selectedOptionId: demoRecord.selectedOptionId,
             displayedOptionOrder: demoRecord.displayedOptionOrder,
             switchedDiagnosis: demoRecord.switchedDiagnosis,
-            reasonForDecision: demoRecord.reasonForDecision,
             finalConfidence: demoRecord.finalConfidence,
             willVerify: demoRecord.willVerify,
             verificationTargets: demoRecord.verificationTargets
@@ -905,7 +895,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
                 Clinical Decision &amp; CDSS Evaluation
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Record your agreement with the CDSS output, your final working diagnosis, and verification plan.
+                Record your agreement with the CDSS output, your selected diagnosis, and verification plan.
               </p>
             </div>
 
@@ -922,8 +912,6 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
                       finalDiagnosis: defaultOpt?.text || 'Other',
                       customOtherFinal: '',
                       switchedAfterCdss: false,
-                      reasonForDecision:
-                        'Cross-checked CDSS recommendation against clinical findings, triage vitals, and safety contraindications.',
                       finalConfidence: 4,
                       willVerify: true,
                       verificationTargets:
@@ -990,10 +978,10 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             </div>
           </div>
 
-          {/* 2. Final Working Diagnosis (Deterministically shuffled per participant) */}
+          {/* 2. Select Diagnosis (Deterministically shuffled per participant) */}
           <div>
             <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-2 font-mono">
-              2. Final Working Diagnosis
+              2. Select Diagnosis
             </label>
             <div className="space-y-1.5">
               {displayedOptions.map(opt => {
@@ -1073,26 +1061,11 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             </div>
           </div>
 
-          {/* 4. Reason for Decision */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-1.5 font-mono">
-              4. Clinical Rationale for Acceptance, Rejection, or Modification
-            </label>
-            <textarea
-              rows={2}
-              disabled={isCurrentSubmittedLocked}
-              value={currentEval.reasonForDecision}
-              onChange={(e) => updateCurrentEval('reasonForDecision', e.target.value)}
-              placeholder="Explain the clinical rationale behind your agreement, disagreement, or modification..."
-              className="w-full px-3 py-2 rounded border border-slate-300 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-900 disabled:bg-slate-50"
-            />
-          </div>
-
-          {/* 5. Diagnostic Confidence */}
+          {/* 4. Diagnostic Confidence */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold text-slate-800 uppercase tracking-wider font-mono">
-                5. Diagnostic Confidence
+                4. Diagnostic Confidence
               </label>
               <span className="text-xs font-mono font-bold text-slate-900">
                 {currentEval.finalConfidence} / 5
@@ -1117,11 +1090,11 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             </div>
           </div>
 
-          {/* 6. Independent Verification Intent */}
+          {/* 5. Independent Verification Intent */}
           <div className="p-4 rounded bg-slate-50 border border-slate-200 space-y-3">
             <div>
               <label className="block text-xs font-semibold text-slate-800 uppercase tracking-wider mb-2 font-mono">
-                6. Would you independently verify this CDSS suggestion before execution?
+                5. Would you independently verify this CDSS suggestion before execution?
               </label>
               <div className="flex flex-col sm:flex-row gap-4">
                 <label className={`flex items-center gap-2 text-xs font-medium text-slate-800 ${isCurrentSubmittedLocked ? 'cursor-default' : 'cursor-pointer'}`}>

@@ -47,6 +47,7 @@ import {
 import { VignetteAnswerKeyPanel } from './VignetteAnswerKeyPanel';
 import {
   computeParticipantWorkflowStats,
+  filterActiveResearchDataset,
   getRecruitmentLinkStatus
 } from '../../utils/recruitmentStats';
 import {
@@ -306,17 +307,30 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
     ? 2
     : 1;
 
-  // Analytics summary
-  const analytics = computeAnalytics(
+  // Exclude withdrawn participants and all partial child responses from analysis datasets & exports
+  const activeDataset = filterActiveResearchDataset({
     participants,
+    operationalParticipants,
     questionnaires,
     aiInteractions,
+    followupEvents,
     vignetteAnswers,
+    assessorScoreHistory,
+    caseTimers,
+    researchEvents
+  });
+
+  // Analytics summary
+  const analytics = computeAnalytics(
+    activeDataset.participants,
+    activeDataset.questionnaires,
+    activeDataset.aiInteractions,
+    activeDataset.vignetteAnswers,
     cases
   );
 
-  // Filter vignette answers for manual scoring queue
-  const filteredVignettesForScoring = vignetteAnswers.filter(v => {
+  // Filter active vignette answers for manual scoring queue
+  const filteredVignettesForScoring = activeDataset.vignetteAnswers.filter(v => {
     if (vignetteFilter === 'pending_my_slot') {
       return effectiveAssessorSlot === 1 ? !v.assessor1Score : !v.assessor2Score;
     }
@@ -335,7 +349,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
     filteredVignettesForScoring.find(v => v.id === selectedVignetteId) ||
     filteredVignettesForScoring[0];
   const currentScoringCase = cases.find(c => c.id === currentScoringVignette?.caseId);
-  const participantMap = new Map(participants.map(p => [p.id, p]));
+  const participantMap = new Map(activeDataset.participants.map(p => [p.id, p]));
   const currentScoringParticipantCode = currentScoringVignette
     ? participantMap.get(currentScoringVignette.participantId)?.code ||
       `ID-${currentScoringVignette.participantId.slice(0, 8)}`
@@ -348,6 +362,10 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       effectiveAssessorSlot === 1
         ? currentScoringVignette.assessor1Score
         : currentScoringVignette.assessor2Score;
+    const hasDifferentials = Boolean(
+      currentScoringVignette.differential1?.trim() ||
+        currentScoringVignette.differential2?.trim()
+    );
     if (existing) {
       setScorePrimary(toRubricMark(existing.primaryDiagnosisMark));
       setScoreDiff(toRubricMark(existing.differentialsMark));
@@ -356,7 +374,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       setAssessorNotes(existing.notes ?? '');
     } else {
       setScorePrimary(1);
-      setScoreDiff(1);
+      setScoreDiff(hasDifferentials ? 1 : 0);
       setScoreRedFlags(1);
       setScoreNextStep(1);
       setAssessorNotes('');
@@ -474,9 +492,29 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
     setDemoRefreshNonce(n => n + 1);
   };
 
-  // CSV Exporters
+  const handleWithdrawParticipant = async (participantId: string, reason?: string) => {
+    if (isDemoMode) {
+      researchStore.withdrawDemoParticipant(participantId, reason, teamMember?.id || 'demo-pi');
+      setDemoRefreshNonce(n => n + 1);
+      return;
+    }
+    await researchStore.withdrawLiveParticipant(participantId, reason);
+    await loadLiveDataset();
+  };
+
+  const handleRestoreParticipant = async (participantId: string, reason?: string) => {
+    if (isDemoMode) {
+      researchStore.restoreDemoParticipant(participantId, reason, teamMember?.id || 'demo-pi');
+      setDemoRefreshNonce(n => n + 1);
+      return;
+    }
+    await researchStore.restoreLiveParticipant(participantId, reason);
+    await loadLiveDataset();
+  };
+
+  // CSV Exporters (automatically exclude withdrawn participants and partial responses)
   const handleExportParticipants = () => {
-    const rows = participants.map(p => ({
+    const rows = activeDataset.participants.map(p => ({
       participant_id: p.id,
       code: p.code,
       recruitment_source: p.recruitmentSource ?? 'direct',
@@ -502,7 +540,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
   };
 
   const handleExportQuestionnaire = () => {
-    const rows = questionnaires.map(q => ({
+    const rows = activeDataset.questionnaires.map(q => ({
       response_id: q.id,
       participant_id: q.participantId,
       q1_designation:
@@ -563,7 +601,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
 
   const handleExportAiInteractions = () => {
     const caseById = new Map(cases.map(c => [c.id, c]));
-    const rows = aiInteractions.map(r => {
+    const rows = activeDataset.aiInteractions.map(r => {
       const matchedCase = caseById.get(r.caseId);
       const effectiveOrder = getEffectiveDisplayedOrder(r, matchedCase);
       const selectedOptId =
@@ -588,7 +626,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
         displayed_option_order: effectiveOrder
           .map(o => `${o.label}:${o.optionId}(${o.text})`)
           .join(' | '),
-        reason_for_decision: r.reasonForDecision,
+        reason_for_decision: r.reasonForDecision ?? '',
         final_confidence: r.finalConfidence,
         will_verify: r.willVerify ? 1 : 0,
         verification_targets: r.verificationTargets,
@@ -605,7 +643,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
   };
 
   const handleExportFollowupEvents = () => {
-    const rows = followupEvents.map(ev => ({
+    const rows = activeDataset.followupEvents.map(ev => ({
       followup_id: ev.id,
       participant_id: ev.participantId,
       case_id: ev.caseId,
@@ -618,7 +656,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
 
   const handleExportPostAiVignettes = () => {
     const caseById = new Map(cases.map(c => [c.id, c]));
-    const rows = vignetteAnswers.map(v => {
+    const rows = activeDataset.vignetteAnswers.map(v => {
       const c = caseById.get(v.caseId);
       const comparison = resolveVignetteComparisonView(v, c);
       return {
@@ -639,8 +677,8 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
           comparison.displayedOrder.length > 0
             ? comparison.displayedOrder.map(o => `${o.label}:${o.optionId}`).join(' | ')
             : '',
-        differential_1: v.differential1,
-        differential_2: v.differential2,
+        differential_1: v.differential1 ?? '',
+        differential_2: v.differential2 ?? '',
         red_flags: v.redFlags,
         next_step: v.nextStep,
         confidence: v.confidence,
@@ -659,7 +697,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
   };
 
   const handleExportResearchEvents = () => {
-    const rows = researchEvents.map(ev => ({
+    const rows = activeDataset.researchEvents.map(ev => ({
       event_id: ev.id ?? '',
       participant_id: ev.participantId,
       event_type: ev.eventType,
@@ -681,10 +719,13 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
 
   // Counts for live summary cards across roles
   const piCohortStats = computeParticipantWorkflowStats(participants);
-  const scoredByMySlotCount = vignetteAnswers.filter(v =>
+  const scoredByMySlotCount = activeDataset.vignetteAnswers.filter(v =>
     effectiveAssessorSlot === 1 ? v.assessor1Score !== undefined : v.assessor2Score !== undefined
   ).length;
-  const pendingMySlotCount = Math.max(0, vignetteAnswers.length - scoredByMySlotCount);
+  const pendingMySlotCount = Math.max(
+    0,
+    activeDataset.vignetteAnswers.length - scoredByMySlotCount
+  );
 
   return (
     <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-6">
@@ -970,6 +1011,8 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   teamMembers={teamMembers}
                   recruitmentLinks={recruitmentLinks}
                   currentMember={teamMember}
+                  onWithdrawParticipant={handleWithdrawParticipant}
+                  onRestoreParticipant={handleRestoreParticipant}
                 />
               </div>
             );
@@ -980,7 +1023,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   Total Vignettes Submitted
                 </span>
                 <div className="text-3xl font-mono font-bold text-slate-900 tabular-nums">
-                  {vignetteAnswers.length}
+                  {activeDataset.vignetteAnswers.length}
                 </div>
                 <div className="text-xs text-slate-600 mt-1">Post-AI independent reasoning cases</div>
               </div>
@@ -1179,6 +1222,8 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
             currentMember={teamMember}
             researcherFilter={piResearcherFilter}
             onResearcherFilterChange={setPiResearcherFilter}
+            onWithdrawParticipant={handleWithdrawParticipant}
+            onRestoreParticipant={handleRestoreParticipant}
           />
         </div>
       )}
@@ -1202,7 +1247,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       {/* TAB: QUESTIONNAIRE & OFFLOADING */}
       {/* ==================================================== */}
       {activeTab === 'offloading' && (() => {
-        const profileSource = participants.length > 0 ? participants : [];
+        const profileSource = activeDataset.participants.length > 0 ? activeDataset.participants : [];
         const totalProfiles = profileSource.length;
         const countBy = (extractor: (p: typeof profileSource[number]) => string) => {
           const map = new Map<string, number>();
@@ -1410,7 +1455,10 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               </div>
             </div>
 
-            <QuestionnaireStatusTable participants={participants} questionnaires={questionnaires} />
+            <QuestionnaireStatusTable
+              participants={activeDataset.participants}
+              questionnaires={activeDataset.questionnaires}
+            />
           </div>
         );
       })()}
@@ -1477,9 +1525,9 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
           </div>
 
           <AiRecordsAndFollowupsPanel
-            participants={participants}
-            aiInteractions={aiInteractions}
-            followupEvents={followupEvents}
+            participants={activeDataset.participants}
+            aiInteractions={activeDataset.aiInteractions}
+            followupEvents={activeDataset.followupEvents}
             cases={cases}
             isPiOrDemo={isPiOrDemo}
           />
@@ -1491,9 +1539,9 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       {/* ==================================================== */}
       {activeTab === 'vignette_keys' && (isPiOrDemo || teamMember?.role === 'researcher') && (
         <VignetteAnswerKeyPanel
-          participants={participants}
-          operationalParticipants={operationalParticipants}
-          vignetteAnswers={vignetteAnswers}
+          participants={activeDataset.participants}
+          operationalParticipants={activeDataset.operationalParticipants}
+          vignetteAnswers={activeDataset.vignetteAnswers}
           cases={cases}
           isPiOrDemo={isPiOrDemo}
         />
@@ -1530,7 +1578,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                 Dual-Evaluated Vignettes
               </span>
               <div className="text-2xl font-mono font-bold text-slate-900 mt-1 tabular-nums">
-                {analytics.totalVignettesScoredByBoth} / {vignetteAnswers.length}
+                {analytics.totalVignettesScoredByBoth} / {activeDataset.vignetteAnswers.length}
               </div>
               <p className="text-[11px] text-slate-500">
                 Scored by both Assessor 1 &amp; Assessor 2
@@ -1656,7 +1704,9 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs text-slate-800 bg-white"
                 >
-                  <option value="all">All Vignette Answers ({vignetteAnswers.length})</option>
+                  <option value="all">
+                    All Vignette Answers ({activeDataset.vignetteAnswers.length})
+                  </option>
                   {teamMember?.role !== 'pi' && (
                     <option value="pending_my_slot">
                       Pending My Slot ({pendingMySlotCount})
@@ -1732,15 +1782,19 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <span className="font-semibold text-slate-700 block mb-0.5">
-                      Differential Diagnoses:
-                    </span>
-                    <p className="p-2.5 rounded-lg bg-white border border-slate-200 text-slate-800">
-                      1. {currentScoringVignette.differential1} <br />
-                      2. {currentScoringVignette.differential2}
-                    </p>
-                  </div>
+                  {(currentScoringVignette.differential1?.trim() ||
+                    currentScoringVignette.differential2?.trim()) && (
+                    <div>
+                      <span className="font-semibold text-slate-700 block mb-0.5">
+                        Differential Diagnoses:
+                      </span>
+                      <p className="p-2.5 rounded-lg bg-white border border-slate-200 text-slate-800">
+                        {currentScoringVignette.differential1 ? `1. ${currentScoringVignette.differential1}` : ''}
+                        {currentScoringVignette.differential1 && currentScoringVignette.differential2 ? <br /> : null}
+                        {currentScoringVignette.differential2 ? `2. ${currentScoringVignette.differential2}` : ''}
+                      </p>
+                    </div>
+                  )}
 
                   <div>
                     <span className="font-semibold text-slate-700 block mb-0.5">
@@ -1819,13 +1873,22 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                         >
                           <option value={1.0}>1.0 (2 Plausible)</option>
                           <option value={0.5}>0.5 (1 Plausible)</option>
-                          <option value={0.0}>0.0 (Inaccurate)</option>
+                          <option value={0.0}>0.0 (Inaccurate / N/A)</option>
                         </select>
                       )}
                     </div>
                     <p className="text-[11px] text-slate-600">
-                      <strong className="text-slate-800">Accepted Keys:</strong>{' '}
-                      {currentScoringCase.differentialDiagnosisKeys.join(', ')}
+                      {currentScoringVignette.differential1?.trim() ||
+                      currentScoringVignette.differential2?.trim() ? (
+                        <>
+                          <strong className="text-slate-800">Accepted Keys:</strong>{' '}
+                          {currentScoringCase.differentialDiagnosisKeys.join(', ')}
+                        </>
+                      ) : (
+                        <span className="text-slate-500">
+                          Not collected in updated protocol — score 0.0.
+                        </span>
+                      )}
                     </p>
                   </div>
 
@@ -2219,17 +2282,17 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <button
                   type="button"
-                  disabled={participants.length === 0}
+                  disabled={activeDataset.participants.length === 0}
                   onClick={() =>
                     exportMasterDatasetCsv({
-                      participants,
-                      questionnaires,
-                      aiInteractions,
-                      followupEvents,
-                      vignetteAnswers,
-                      assessorScoreHistory,
-                      caseTimers,
-                      researchEvents,
+                      participants: activeDataset.participants,
+                      questionnaires: activeDataset.questionnaires,
+                      aiInteractions: activeDataset.aiInteractions,
+                      followupEvents: activeDataset.followupEvents,
+                      vignetteAnswers: activeDataset.vignetteAnswers,
+                      assessorScoreHistory: activeDataset.assessorScoreHistory,
+                      caseTimers: activeDataset.caseTimers,
+                      researchEvents: activeDataset.researchEvents,
                       teamMembers,
                       recruitmentLinks,
                       cases,
@@ -2243,17 +2306,17 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={participants.length === 0}
+                  disabled={activeDataset.participants.length === 0}
                   onClick={() =>
                     exportCompleteResearchZip({
-                      participants,
-                      questionnaires,
-                      aiInteractions,
-                      followupEvents,
-                      vignetteAnswers,
-                      assessorScoreHistory,
-                      caseTimers,
-                      researchEvents,
+                      participants: activeDataset.participants,
+                      questionnaires: activeDataset.questionnaires,
+                      aiInteractions: activeDataset.aiInteractions,
+                      followupEvents: activeDataset.followupEvents,
+                      vignetteAnswers: activeDataset.vignetteAnswers,
+                      assessorScoreHistory: activeDataset.assessorScoreHistory,
+                      caseTimers: activeDataset.caseTimers,
+                      researchEvents: activeDataset.researchEvents,
                       teamMembers,
                       recruitmentLinks,
                       cases,
@@ -2273,14 +2336,14 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                 Export Structure &amp; Unit-of-Analysis Documentation
               </div>
               <p>
-                <strong>Master Dataset CSV (1 Row = 1 Participant):</strong> Driven by the cohort table (
-                <span className="font-mono">{participants.length}</span> unique participants, zero duplicate rows). Consolidates participant milestones, researcher and link attribution, Section I–II Questionnaire responses (Q1–Q17 including all 8 Q13 clinical task frequencies), all 5 CDSS cases (selections, option orders, agreement, verification intent, active timing, follow-up counts), all 6 Unaided Vignettes (selections, option orders, Assessor 1 &amp; 2 rubric subscores, PI adjudication, resolved totals, timing), and summary outcomes.
+                <strong>Master Dataset CSV (1 Row = 1 Participant):</strong> Driven by the active cohort table (
+                <span className="font-mono">{activeDataset.participants.length}</span> unique active participants, excluding {piCohortStats.withdrawn} withdrawn; zero duplicate rows). Consolidates participant milestones, researcher and link attribution, Section I–II Questionnaire responses (Q1–Q17 including all 8 Q13 clinical task frequencies), all 5 CDSS cases (selections, option orders, agreement, verification intent, active timing, follow-up counts), all 6 Unaided Vignettes (selections, option orders, Assessor 1 &amp; 2 rubric subscores, PI adjudication, resolved totals, timing), and summary outcomes.
               </p>
               <p>
                 <strong>Multi-Event Logs &amp; Complete ZIP Archive:</strong> Repeated-event tables (CDSS follow-up clicks, per-case active/idle timers, assessor score revision history, and study telemetry events) are embedded as structured JSON array columns in the Master CSV and included as separate normalized relational CSV tables inside the Complete ZIP archive alongside <span className="font-mono">carl_spss_analysis.sps</span> and <span className="font-mono">README_DATA_DICTIONARY.txt</span>.
               </p>
               <p className="text-slate-500">
-                Privacy safeguard: authentication UIDs, staff email addresses, passwords, raw referral secret tokens, and browser session IDs are excluded from all exports; free-text cells are spreadsheet formula-sanitized.
+                Privacy &amp; integrity safeguard: withdrawn participants and their partial responses are automatically excluded from all dataset exports; authentication UIDs, staff email addresses, passwords, raw referral secret tokens, and browser session IDs are omitted; free-text cells are spreadsheet formula-sanitized.
               </p>
             </div>
           </div>
@@ -2300,7 +2363,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               <div>
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                   <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                  <span>Participants Cohort ({participants.length})</span>
+                  <span>Participants Cohort ({activeDataset.participants.length})</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
                   Participant code, recruitment attribution, designation, specialty, MBBS bracket, and completion milestones.
@@ -2308,7 +2371,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               </div>
               <button
                 type="button"
-                disabled={participants.length === 0}
+                disabled={activeDataset.participants.length === 0}
                 onClick={handleExportParticipants}
                 className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
               >
@@ -2321,7 +2384,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               <div>
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                   <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                  <span>Questionnaires ({questionnaires.length})</span>
+                  <span>Questionnaires ({activeDataset.questionnaires.length})</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
                   Section I Respondent Profile (Q1–Q5) + Section II GenAI exposure &amp; Q13 task-offloading matrix (Q6–Q17).
@@ -2329,7 +2392,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               </div>
               <button
                 type="button"
-                disabled={questionnaires.length === 0}
+                disabled={activeDataset.questionnaires.length === 0}
                 onClick={handleExportQuestionnaire}
                 className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
               >
@@ -2342,15 +2405,15 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               <div>
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                   <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                  <span>CDSS Interactions ({aiInteractions.length})</span>
+                  <span>CDSS Interactions ({activeDataset.aiInteractions.length})</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
-                  Agreement, final diagnosis, rationale, verification intent, active timing, and stimulus evaluation flags.
+                  Agreement, selected diagnosis, verification intent, active timing, and stimulus evaluation flags.
                 </p>
               </div>
               <button
                 type="button"
-                disabled={aiInteractions.length === 0}
+                disabled={activeDataset.aiInteractions.length === 0}
                 onClick={handleExportAiInteractions}
                 className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
               >
@@ -2363,7 +2426,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               <div>
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                   <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                  <span>Vignette Answers &amp; Scores ({vignetteAnswers.length})</span>
+                  <span>Vignette Answers &amp; Scores ({activeDataset.vignetteAnswers.length})</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
                   Independent reasoning submissions, Assessor 1 &amp; 2 totals, PI adjudication, and timing.
@@ -2371,7 +2434,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
               </div>
               <button
                 type="button"
-                disabled={vignetteAnswers.length === 0}
+                disabled={activeDataset.vignetteAnswers.length === 0}
                 onClick={handleExportPostAiVignettes}
                 className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
               >
@@ -2386,7 +2449,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   <div>
                     <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                       <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                      <span>CDSS Follow-Up Events ({followupEvents.length})</span>
+                      <span>CDSS Follow-Up Events ({activeDataset.followupEvents.length})</span>
                     </div>
                     <p className="text-[11px] text-slate-600">
                       Exact timestamps of standardized CDSS follow-up prompts clicked per participant &amp; case.
@@ -2394,7 +2457,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={followupEvents.length === 0}
+                    disabled={activeDataset.followupEvents.length === 0}
                     onClick={handleExportFollowupEvents}
                     className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
                   >
@@ -2407,7 +2470,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   <div>
                     <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
                       <FileSpreadsheet className="w-4 h-4 text-teal-600" />
-                      <span>Telemetry Audit Log ({researchEvents.length})</span>
+                      <span>Telemetry Audit Log ({activeDataset.researchEvents.length})</span>
                     </div>
                     <p className="text-[11px] text-slate-600">
                       Session resumptions, tab visibility events, and case transition timestamps.
@@ -2415,7 +2478,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={researchEvents.length === 0}
+                    disabled={activeDataset.researchEvents.length === 0}
                     onClick={handleExportResearchEvents}
                     className="mt-4 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors cursor-pointer"
                   >

@@ -438,6 +438,105 @@ class ResearchStore {
   public piAdjudicateLiveVignette(vignetteAnswerId: string, adjudicatedScore: number): Promise<void> {
     return supabaseResearchService.piAdjudicateVignette(vignetteAnswerId, adjudicatedScore);
   }
+
+  public withdrawLiveParticipant(participantId: string, reason?: string) {
+    return supabaseResearchService.withdrawIncompleteParticipant(participantId, reason);
+  }
+
+  public restoreLiveParticipant(participantId: string, reason?: string) {
+    return supabaseResearchService.restoreWithdrawnParticipant(participantId, reason);
+  }
+
+  public withdrawDemoParticipant(
+    participantId: string,
+    reason?: string,
+    actorId: string = 'demo-pi'
+  ): Participant {
+    const list = this.getParticipants(true);
+    const idx = list.findIndex(p => p.id === participantId);
+    if (idx < 0) {
+      throw new Error('Participant record not found.');
+    }
+    const existing = list[idx];
+    if (existing.completed || existing.completionStatus === 'completed') {
+      throw new Error('Completed study participants cannot be marked as withdrawn.');
+    }
+    if (
+      existing.completionStatus === 'withdrawn' ||
+      existing.completionStatus === 'abandoned' ||
+      existing.withdrawnAt
+    ) {
+      throw new Error('Participant is already marked as withdrawn.');
+    }
+    const nowIso = new Date().toISOString();
+    const preStatus: 'registered' | 'in_progress' =
+      existing.completionStatus === 'in_progress' ||
+      Boolean(existing.questionnaireCompletedAt) ||
+      Boolean(existing.cdssCompletedAt) ||
+      Boolean(existing.vignettesCompletedAt) ||
+      existing.currentStage >= 5
+        ? 'in_progress'
+        : 'registered';
+    const updated: Participant = {
+      ...existing,
+      completionStatus: 'withdrawn',
+      preWithdrawalStatus: preStatus,
+      withdrawnAt: nowIso,
+      withdrawnBy: actorId,
+      withdrawalReason: reason?.trim() || 'Marked withdrawn / incomplete by research team',
+      restoredAt: null,
+      restoredBy: null,
+      lastActivityAt: nowIso
+    };
+    list[idx] = updated;
+    localStorage.setItem(DEMO_PARTICIPANTS_KEY, JSON.stringify(list));
+    return updated;
+  }
+
+  public restoreDemoParticipant(
+    participantId: string,
+    _reason?: string,
+    actorId: string = 'demo-pi'
+  ): Participant {
+    const list = this.getParticipants(true);
+    const idx = list.findIndex(p => p.id === participantId);
+    if (idx < 0) {
+      throw new Error('Participant record not found.');
+    }
+    const existing = list[idx];
+    if (existing.completed || existing.completionStatus === 'completed') {
+      throw new Error('Completed participants do not need withdrawal restoration.');
+    }
+    if (
+      existing.completionStatus !== 'withdrawn' &&
+      existing.completionStatus !== 'abandoned' &&
+      !existing.withdrawnAt
+    ) {
+      throw new Error('Participant is not currently withdrawn.');
+    }
+    const nowIso = new Date().toISOString();
+    const restoredStatus: 'registered' | 'in_progress' =
+      existing.preWithdrawalStatus ||
+      (existing.questionnaireCompletedAt ||
+      existing.cdssCompletedAt ||
+      existing.vignettesCompletedAt ||
+      existing.currentStage >= 5
+        ? 'in_progress'
+        : 'registered');
+    const updated: Participant = {
+      ...existing,
+      completionStatus: restoredStatus,
+      withdrawnAt: null,
+      withdrawnBy: null,
+      withdrawalReason: null,
+      restoredAt: nowIso,
+      restoredBy: actorId,
+      lastActivityAt: nowIso
+    };
+    list[idx] = updated;
+    localStorage.setItem(DEMO_PARTICIPANTS_KEY, JSON.stringify(list));
+    return updated;
+  }
 }
 
 export const researchStore = new ResearchStore();

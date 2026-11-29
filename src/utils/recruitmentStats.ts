@@ -23,10 +23,22 @@ export interface ParticipantWorkflowStats {
 export interface WorkflowTrackableParticipant {
   completed: boolean;
   completionStatus?: ParticipantCompletionStatus;
+  withdrawnAt?: string | null;
   currentStage?: number;
   questionnaireCompletedAt?: string | null;
   cdssCompletedAt?: string | null;
   vignettesCompletedAt?: string | null;
+}
+
+export function isWithdrawnParticipant(
+  p: Pick<WorkflowTrackableParticipant, 'completed' | 'completionStatus' | 'withdrawnAt'>
+): boolean {
+  if (p.completed || p.completionStatus === 'completed') return false;
+  return (
+    p.completionStatus === 'withdrawn' ||
+    p.completionStatus === 'abandoned' ||
+    Boolean(p.withdrawnAt)
+  );
 }
 
 export function getParticipantWorkflowCategory(
@@ -35,7 +47,7 @@ export function getParticipantWorkflowCategory(
   if (p.completed || p.completionStatus === 'completed') {
     return 'completed';
   }
-  if (p.completionStatus === 'abandoned') {
+  if (isWithdrawnParticipant(p)) {
     return 'withdrawn';
   }
   const hasBegunTasks =
@@ -49,6 +61,85 @@ export function getParticipantWorkflowCategory(
     return 'not_started';
   }
   return 'in_progress';
+}
+
+export function filterActiveParticipants<
+  T extends Pick<WorkflowTrackableParticipant, 'completed' | 'completionStatus' | 'withdrawnAt'>
+>(items: T[]): T[] {
+  return items.filter(item => !isWithdrawnParticipant(item));
+}
+
+export function filterActiveResearchDataset<
+  TParticipant extends Participant,
+  TOperational extends ResearcherOperationalParticipant,
+  TQuestionnaire extends { participantId: string },
+  TAiInteraction extends { participantId: string },
+  TFollowupEvent extends { participantId: string },
+  TVignetteAnswer extends { participantId: string; id?: string },
+  TScoreHistory extends { vignetteAnswerId: string },
+  TCaseTimer extends { participantId: string },
+  TResearchEvent extends { participantId: string }
+>(input: {
+  participants: TParticipant[];
+  operationalParticipants?: TOperational[];
+  questionnaires?: TQuestionnaire[];
+  aiInteractions?: TAiInteraction[];
+  followupEvents?: TFollowupEvent[];
+  vignetteAnswers?: TVignetteAnswer[];
+  assessorScoreHistory?: TScoreHistory[];
+  caseTimers?: TCaseTimer[];
+  researchEvents?: TResearchEvent[];
+}): {
+  withdrawnIds: Set<string>;
+  participants: TParticipant[];
+  operationalParticipants: TOperational[];
+  questionnaires: TQuestionnaire[];
+  aiInteractions: TAiInteraction[];
+  followupEvents: TFollowupEvent[];
+  vignetteAnswers: TVignetteAnswer[];
+  assessorScoreHistory: TScoreHistory[];
+  caseTimers: TCaseTimer[];
+  researchEvents: TResearchEvent[];
+} {
+  const withdrawnIds = new Set<string>();
+  input.participants.forEach(p => {
+    if (isWithdrawnParticipant(p)) {
+      withdrawnIds.add(p.id);
+    }
+  });
+  (input.operationalParticipants ?? []).forEach(op => {
+    if (isWithdrawnParticipant(op)) {
+      withdrawnIds.add(op.participantId);
+    }
+  });
+
+  const activeParticipants = input.participants.filter(p => !withdrawnIds.has(p.id));
+  const activeOperationalParticipants = (input.operationalParticipants ?? []).filter(
+    op => !withdrawnIds.has(op.participantId)
+  );
+  const activeVignetteAnswers = (input.vignetteAnswers ?? []).filter(
+    v => !withdrawnIds.has(v.participantId)
+  );
+  const activeVignetteIds = new Set(
+    activeVignetteAnswers
+      .map(v => v.id)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  return {
+    withdrawnIds,
+    participants: activeParticipants,
+    operationalParticipants: activeOperationalParticipants,
+    questionnaires: (input.questionnaires ?? []).filter(q => !withdrawnIds.has(q.participantId)),
+    aiInteractions: (input.aiInteractions ?? []).filter(ai => !withdrawnIds.has(ai.participantId)),
+    followupEvents: (input.followupEvents ?? []).filter(ev => !withdrawnIds.has(ev.participantId)),
+    vignetteAnswers: activeVignetteAnswers,
+    assessorScoreHistory: (input.assessorScoreHistory ?? []).filter(h =>
+      activeVignetteIds.has(h.vignetteAnswerId)
+    ),
+    caseTimers: (input.caseTimers ?? []).filter(t => !withdrawnIds.has(t.participantId)),
+    researchEvents: (input.researchEvents ?? []).filter(ev => !withdrawnIds.has(ev.participantId))
+  };
 }
 
 export function computeParticipantWorkflowStats(
@@ -126,6 +217,7 @@ export function normalizeTrackableFromParticipantOrOp(
   return {
     completed: p.completed,
     completionStatus: p.completionStatus,
+    withdrawnAt: p.withdrawnAt,
     currentStage: p.currentStage,
     questionnaireCompletedAt: p.questionnaireCompletedAt,
     cdssCompletedAt: p.cdssCompletedAt,
