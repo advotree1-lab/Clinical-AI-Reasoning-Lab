@@ -20,7 +20,9 @@ import {
   ClipboardCheck,
   ShieldCheck,
   UserPlus,
-  ArrowLeft
+  ArrowLeft,
+  Archive,
+  Database
 } from 'lucide-react';
 import {
   ClinicalCase,
@@ -37,11 +39,20 @@ import { BrandMark } from '../common/BrandLogo';
 import { ClinicalImageGallery } from '../common/ClinicalImageGallery';
 import { RecruitmentAndTeamPanel } from './RecruitmentAndTeamPanel';
 import {
+  PiResearcherOverviewTable,
   OperationalParticipantsTable,
   QuestionnaireStatusTable,
   AiRecordsAndFollowupsPanel
 } from './RecordsTablesPanel';
 import { VignetteAnswerKeyPanel } from './VignetteAnswerKeyPanel';
+import {
+  computeParticipantWorkflowStats,
+  getRecruitmentLinkStatus
+} from '../../utils/recruitmentStats';
+import {
+  exportMasterDatasetCsv,
+  exportCompleteResearchZip
+} from '../../services/masterExport';
 import {
   evaluateMatchedGoldStandard,
   getCanonicalCdssOptions,
@@ -174,6 +185,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
 
   // Case viewer/editor state
   const [selectedEditCaseId, setSelectedEditCaseId] = useState<string>('');
+  const [piResearcherFilter, setPiResearcherFilter] = useState<string>('all');
 
   // Sync externally requested tab if allowed for current role
   useEffect(() => {
@@ -259,6 +271,8 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
     : liveDataset?.vignetteAnswers ?? [];
   const teamMembers = liveDataset?.teamMembers ?? (teamMember ? [teamMember] : []);
   const recruitmentLinks = liveDataset?.recruitmentLinks ?? [];
+  const caseTimers = isDemoMode ? [] : liveDataset?.caseTimers ?? [];
+  const assessorScoreHistory = isDemoMode ? [] : liveDataset?.assessorScoreHistory ?? [];
   const researchEvents = liveDataset?.researchEvents ?? [];
   const cases: ClinicalCase[] = isDemoMode
     ? demoCases
@@ -666,11 +680,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
     : 'Research Team Member';
 
   // Counts for live summary cards across roles
-  const totalOperational = isDemoMode ? participants.length : operationalParticipants.length;
-  const completedOperational = isDemoMode
-    ? analytics.completedCount
-    : operationalParticipants.filter(op => op.completed || op.completionStatus === 'completed')
-        .length;
+  const piCohortStats = computeParticipantWorkflowStats(participants);
   const scoredByMySlotCount = vignetteAnswers.filter(v =>
     effectiveAssessorSlot === 1 ? v.assessor1Score !== undefined : v.assessor2Score !== undefined
   ).length;
@@ -863,61 +873,107 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       {activeTab === 'overview' && (
         <div className="space-y-6">
           {/* Role-scoped KPI strip */}
-          {!isDemoMode && teamMember?.role === 'researcher' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-teal-700 block mb-1">
-                  Recruited Cohort
-                </span>
-                <div className="text-3xl font-mono font-bold text-slate-900 tabular-nums">
-                  {totalOperational}
-                </div>
-                <div className="text-xs text-slate-600 mt-1">
-                  Target: {teamMember.recruitmentTarget} participants
-                </div>
-              </div>
+          {!isDemoMode && teamMember?.role === 'researcher' ? (() => {
+            const researcherStats = computeParticipantWorkflowStats(operationalParticipants);
+            const activeLinkCount = recruitmentLinks.filter(
+              l => getRecruitmentLinkStatus(l) === 'active'
+            ).length;
+            const completionPct =
+              researcherStats.totalRecruited > 0
+                ? Math.round((researcherStats.completed / researcherStats.totalRecruited) * 100)
+                : 0;
+            const startedPct =
+              researcherStats.totalRecruited > 0
+                ? Math.round((researcherStats.started / researcherStats.totalRecruited) * 100)
+                : 0;
 
-              <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                  Study Completed
-                </span>
-                <div className="text-3xl font-mono font-bold text-emerald-700 tabular-nums">
-                  {completedOperational}
-                </div>
-                <div className="text-xs text-slate-600 mt-1">
-                  {totalOperational > 0
-                    ? `${Math.round((completedOperational / totalOperational) * 100)}% completion rate`
-                    : '0% completion rate'}
-                </div>
-              </div>
+            return (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-teal-700 block mb-1">
+                      Total Recruited
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-slate-900 tabular-nums">
+                      {researcherStats.totalRecruited}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Target: {teamMember.recruitmentTarget} participants
+                    </div>
+                  </div>
 
-              <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                  Active In-Progress
-                </span>
-                <div className="text-3xl font-mono font-bold text-slate-900 tabular-nums">
-                  {
-                    operationalParticipants.filter(
-                      op => !op.completed && op.completionStatus !== 'abandoned'
-                    ).length
-                  }
-                </div>
-                <div className="text-xs text-slate-600 mt-1">Currently moving through stages</div>
-              </div>
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                      Started Study
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-slate-900 tabular-nums">
+                      {researcherStats.started}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {startedPct}% initiated
+                    </div>
+                  </div>
 
-              <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-2xs">
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                  Active Referral Links
-                </span>
-                <div className="text-3xl font-mono font-bold text-slate-900 tabular-nums">
-                  {recruitmentLinks.filter(l => l.isActive).length}
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-teal-700 block mb-1">
+                      In Progress
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-teal-700 tabular-nums">
+                      {researcherStats.inProgress}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Active across stages
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700 block mb-1">
+                      Completed
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-emerald-700 tabular-nums">
+                      {researcherStats.completed}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {completionPct}% completion rate
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                      Not Started
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-slate-900 tabular-nums">
+                      {researcherStats.notStarted}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Registered, pre-start
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-700 block mb-1">
+                      Withdrawn
+                    </span>
+                    <div className="text-2xl font-mono font-bold text-rose-700 tabular-nums">
+                      {researcherStats.withdrawn}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      {activeLinkCount} active link{activeLinkCount === 1 ? '' : 's'}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-xs text-slate-600 mt-1">
-                  {recruitmentLinks.reduce((acc, l) => acc + l.usesCount, 0)} total link uses
-                </div>
+
+                <OperationalParticipantsTable
+                  participants={[]}
+                  operationalParticipants={operationalParticipants}
+                  isPiOrDemo={false}
+                  teamMembers={teamMembers}
+                  recruitmentLinks={recruitmentLinks}
+                  currentMember={teamMember}
+                />
               </div>
-            </div>
-          ) : !isDemoMode && teamMember?.role === 'assessor' ? (
+            );
+          })() : !isDemoMode && teamMember?.role === 'assessor' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-5 rounded-xl bg-white border border-slate-200 shadow-2xs">
                 <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-teal-700 block mb-1">
@@ -992,10 +1048,10 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                     In Progress
                   </span>
                   <div className="text-2xl font-mono font-bold text-slate-900 tabular-nums mt-1">
-                    {analytics.inProgressCount + analytics.registeredCount}
+                    {piCohortStats.inProgress}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Abandoned: {analytics.abandonedCount}
+                    Not started: {piCohortStats.notStarted} · Withdrawn: {piCohortStats.withdrawn}
                   </div>
                 </div>
 
@@ -1084,6 +1140,17 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                   )}
                 </div>
               </div>
+
+              <PiResearcherOverviewTable
+                participants={participants}
+                operationalParticipants={operationalParticipants}
+                teamMembers={teamMembers}
+                selectedResearcherId={piResearcherFilter}
+                onSelectResearcher={key => {
+                  setPiResearcherFilter(key);
+                  handleSelectTab('participants');
+                }}
+              />
             </>
           )}
         </div>
@@ -1093,11 +1160,27 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       {/* TAB: PARTICIPANTS */}
       {/* ==================================================== */}
       {activeTab === 'participants' && (
-        <OperationalParticipantsTable
-          participants={participants}
-          operationalParticipants={operationalParticipants}
-          isPiOrDemo={isPiOrDemo}
-        />
+        <div className="space-y-6">
+          {isPiOrDemo && (
+            <PiResearcherOverviewTable
+              participants={participants}
+              operationalParticipants={operationalParticipants}
+              teamMembers={teamMembers}
+              selectedResearcherId={piResearcherFilter}
+              onSelectResearcher={setPiResearcherFilter}
+            />
+          )}
+          <OperationalParticipantsTable
+            participants={participants}
+            operationalParticipants={operationalParticipants}
+            isPiOrDemo={isPiOrDemo}
+            teamMembers={teamMembers}
+            recruitmentLinks={recruitmentLinks}
+            currentMember={teamMember}
+            researcherFilter={piResearcherFilter}
+            onResearcherFilterChange={setPiResearcherFilter}
+          />
+        </div>
       )}
 
       {/* ==================================================== */}
@@ -1111,6 +1194,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
           operationalParticipants={operationalParticipants}
           participants={participants}
           isDemoMode={isDemoMode}
+          onLinksChanged={loadLiveDataset}
         />
       )}
 
@@ -2119,18 +2203,99 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
       {/* ==================================================== */}
       {/* TAB: CSV & SPSS DATA EXPORT */}
       {/* ==================================================== */}
-      {activeTab === 'export' && (
-        <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-4">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">
-              Research Dataset Export (CSV &amp; SPSS)
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Download formula-sanitized CSV datasets ready for R, Stata, Python, or IBM SPSS Statistics.
-            </p>
+      {activeTab === 'export' && isPiOrDemo && (
+        <div className="space-y-6">
+          {/* Principal Investigator Master & Complete ZIP Exports */}
+          <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Principal Investigator Master Dataset &amp; Complete Study Archive
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Consolidated participant-level analytic dataset and full multi-table research archive (Principal Investigator access only).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={participants.length === 0}
+                  onClick={() =>
+                    exportMasterDatasetCsv({
+                      participants,
+                      questionnaires,
+                      aiInteractions,
+                      followupEvents,
+                      vignetteAnswers,
+                      assessorScoreHistory,
+                      caseTimers,
+                      researchEvents,
+                      teamMembers,
+                      recruitmentLinks,
+                      cases,
+                      isDemoMode
+                    })
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Export Master Dataset (CSV)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={participants.length === 0}
+                  onClick={() =>
+                    exportCompleteResearchZip({
+                      participants,
+                      questionnaires,
+                      aiInteractions,
+                      followupEvents,
+                      vignetteAnswers,
+                      assessorScoreHistory,
+                      caseTimers,
+                      researchEvents,
+                      teamMembers,
+                      recruitmentLinks,
+                      cases,
+                      isDemoMode
+                    })
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Complete Research Data Export (ZIP)</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
+              <div className="font-semibold text-slate-900">
+                Export Structure &amp; Unit-of-Analysis Documentation
+              </div>
+              <p>
+                <strong>Master Dataset CSV (1 Row = 1 Participant):</strong> Driven by the cohort table (
+                <span className="font-mono">{participants.length}</span> unique participants, zero duplicate rows). Consolidates participant milestones, researcher and link attribution, Section I–II Questionnaire responses (Q1–Q17 including all 8 Q13 clinical task frequencies), all 5 CDSS cases (selections, option orders, agreement, verification intent, active timing, follow-up counts), all 6 Unaided Vignettes (selections, option orders, Assessor 1 &amp; 2 rubric subscores, PI adjudication, resolved totals, timing), and summary outcomes.
+              </p>
+              <p>
+                <strong>Multi-Event Logs &amp; Complete ZIP Archive:</strong> Repeated-event tables (CDSS follow-up clicks, per-case active/idle timers, assessor score revision history, and study telemetry events) are embedded as structured JSON array columns in the Master CSV and included as separate normalized relational CSV tables inside the Complete ZIP archive alongside <span className="font-mono">carl_spss_analysis.sps</span> and <span className="font-mono">README_DATA_DICTIONARY.txt</span>.
+              </p>
+              <p className="text-slate-500">
+                Privacy safeguard: authentication UIDs, staff email addresses, passwords, raw referral secret tokens, and browser session IDs are excluded from all exports; free-text cells are spreadsheet formula-sanitized.
+              </p>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
+          <div className="p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Individual Table Exports (CSV &amp; SPSS)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Download normalized single-table CSV datasets ready for R, Stata, Python, or IBM SPSS Statistics.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
             <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between">
               <div>
                 <div className="flex items-center gap-2 font-bold text-xs text-slate-900 mb-1">
@@ -2290,6 +2455,7 @@ export const ResearcherDashboard: React.FC<ResearcherDashboardProps> = ({
                 <span>Download SPSS Syntax (.sps)</span>
               </button>
             </div>
+          </div>
           </div>
         </div>
       )}

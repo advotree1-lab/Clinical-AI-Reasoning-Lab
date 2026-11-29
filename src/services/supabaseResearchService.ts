@@ -2,6 +2,7 @@ import {
   AiAgreementLevel,
   AiInteractionEvaluation,
   AiInteractionRecord,
+  AssessorScoreHistoryRecord,
   AssessorScoreRecord,
   CaseSessionTimer,
   CaseStage,
@@ -29,6 +30,7 @@ import {
   PatientInfoEntryFrequency,
   QuestionnaireResponse,
   RecruitmentLink,
+  RecruitmentLinkValidationStatus,
   RecruitmentSource,
   RecruitmentTokenValidation,
   ResearchEventRecord,
@@ -36,6 +38,7 @@ import {
   ResearchTeamMember,
   ResearcherOperationalParticipant,
   ResearcherPortalDataset,
+  SupervisedHandoff,
   TeamMemberRole,
   VignetteAnswerRecord,
   VignetteScoreBreakdown,
@@ -44,6 +47,7 @@ import {
   ClinicalReasoningConsultationStage,
 } from '../types';
 import { PARTICIPANT_DEMO_CASES } from '../data/participantCases';
+import { buildEnrollParticipantRpcPayload } from '../utils/enrollmentAttribution';
 import { isSupabaseConfigured, requireSupabaseClient, supabaseConfigError } from './supabaseClient';
 
 export interface EnrollParticipantInput {
@@ -57,6 +61,7 @@ export interface EnrollParticipantInput {
   formalGenAiTraining: boolean;
   consentGiven: boolean;
   referralToken?: string | null;
+  supervisedHandoffToken?: string | null;
 }
 
 export interface SubmitQuestionnaireInput {
@@ -328,9 +333,14 @@ interface OperationalParticipantRow {
   recruitment_source: RecruitmentSource;
   recruited_by: string | null;
   researcher_code: string | null;
+  recruitment_link_id?: string | null;
+  recruitment_link_label?: string | null;
   current_stage: number;
   completion_status: ParticipantCompletionStatus;
   completed: boolean;
+  questionnaire_completed_at?: string | null;
+  cdss_completed_at?: string | null;
+  vignettes_completed_at?: string | null;
   last_activity_at: string;
   created_at: string;
   completed_at: string | null;
@@ -398,6 +408,25 @@ export interface SubmitAssessorScoreInput {
   redFlagsMark: 0 | 0.5 | 1;
   nextStepMark: 0 | 0.5 | 1;
   notes?: string;
+}
+
+export interface CreateRecruitmentLinkInput {
+  label?: string | null;
+  maxUses?: number | null;
+  expiresInDays?: number | null;
+  researcherId?: string | null;
+}
+
+interface AssessorScoreHistoryDbRow {
+  id: string;
+  assessor_score_id: string;
+  vignette_answer_id: string;
+  assessor_id: string;
+  assessor_slot: 1 | 2;
+  previous_total: number | null;
+  new_total: number;
+  notes: string | null;
+  changed_at: string;
 }
 
 const AI_INTERACTION_SELECT_LEGACY =
@@ -713,12 +742,31 @@ function mapOperationalParticipantRow(row: OperationalParticipantRow): Researche
     recruitmentSource: row.recruitment_source,
     recruitedBy: row.recruited_by,
     researcherCode: row.researcher_code,
+    recruitmentLinkId: row.recruitment_link_id ?? null,
+    recruitmentLinkLabel: row.recruitment_link_label ?? null,
     currentStage: row.current_stage,
     completionStatus: row.completion_status,
     completed: row.completed,
+    questionnaireCompletedAt: row.questionnaire_completed_at ?? null,
+    cdssCompletedAt: row.cdss_completed_at ?? null,
+    vignettesCompletedAt: row.vignettes_completed_at ?? null,
     lastActivityAt: row.last_activity_at,
     createdAt: row.created_at,
     completedAt: row.completed_at,
+  };
+}
+
+function mapAssessorScoreHistoryRow(row: AssessorScoreHistoryDbRow): AssessorScoreHistoryRecord {
+  return {
+    id: row.id,
+    assessorScoreId: row.assessor_score_id,
+    vignetteAnswerId: row.vignette_answer_id,
+    assessorId: row.assessor_id,
+    assessorSlot: row.assessor_slot,
+    previousTotal: row.previous_total !== null && row.previous_total !== undefined ? Number(row.previous_total) : null,
+    newTotal: Number(row.new_total),
+    notes: row.notes ?? undefined,
+    changedAt: row.changed_at,
   };
 }
 
@@ -815,6 +863,35 @@ export const supabaseResearchService = {
   },
 
   /**
+   * Captures the currently authenticated researcher/PI's server-verified identity
+   * into a single-use CSPRNG handoff token BEFORE signing out to start an anonymous session.
+   */
+  async createSupervisedHandoff(): Promise<SupervisedHandoff> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('create_supervised_handoff');
+    if (error) {
+      if (isSchemaCompatError(error)) {
+        throw new Error(
+          'Direct supervised attribution requires applying the latest Supabase database migration (create_supervised_handoff RPC not found).'
+        );
+      }
+      throw new Error(
+        error.message ||
+          'Unable to create a verified supervised enrollment handoff. Please ensure you are signed in with an active researcher account.'
+      );
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.handoff_token) {
+      throw new Error('Server did not return a valid supervised enrollment handoff token.');
+    }
+    return {
+      handoffToken: String(row.handoff_token),
+      researcherCode: String(row.researcher_code ?? ''),
+      expiresAt: String(row.expires_at ?? ''),
+    };
+  },
+
+  /**
    * Ends any active browser auth session (researcher, PI, or prior participant)
    * and creates a brand-new anonymous Supabase Auth participant session.
    */
@@ -841,10 +918,13 @@ export const supabaseResearchService = {
       throw new Error('Unable to verify this recruitment token. Please check the code and try again.');
     }
     const row = Array.isArray(data) ? data[0] : data;
+    const isValid = Boolean(row?.is_valid);
+    const status = (row?.link_status as RecruitmentLinkValidationStatus | undefined) || (isValid ? 'valid' : 'not_found');
     return {
-      isValid: Boolean(row?.is_valid),
+      isValid,
       researcherCode: row?.researcher_code ?? null,
       linkLabel: row?.link_label ?? null,
+      status,
     };
   },
 
@@ -969,20 +1049,35 @@ export const supabaseResearchService = {
     const client = requireSupabaseClient();
     await this.ensureAnonymousParticipantAuth();
 
-    const { data, error } = await client.rpc('enroll_participant', {
-      p_designation: input.designation,
-      p_designation_other: input.designationOther ?? null,
-      p_specialty: input.specialty,
-      p_specialty_other: input.specialtyOther ?? null,
-      p_years_since_mbbs_bracket: input.yearsSinceMbbsBracket,
-      p_institution_type: input.institutionType,
-      p_institution_other: input.institutionOther ?? null,
-      p_formal_genai_training: input.formalGenAiTraining,
-      p_consent_given: input.consentGiven,
-      p_referral_token: input.referralToken?.trim() || null,
-    });
+    const fullPayload = buildEnrollParticipantRpcPayload(input);
+    const cleanHandoffToken = fullPayload.p_supervised_handoff_token;
+    const { p_supervised_handoff_token: _ignoredHandoff, ...legacyPayload } = fullPayload;
+
+    let { data, error } = await client.rpc('enroll_participant', fullPayload);
+
+    if (error && isSchemaCompatError(error)) {
+      if (cleanHandoffToken) {
+        throw new Error(
+          'Direct supervised attribution requires applying the latest Supabase database migration (enroll_participant handoff parameter not found).'
+        );
+      }
+      const fallbackRes = await client.rpc('enroll_participant', legacyPayload);
+      data = fallbackRes.data;
+      error = fallbackRes.error;
+    }
 
     if (error) {
+      const msg = error.message || '';
+      if (/supervised handoff/i.test(msg)) {
+        throw new Error(
+          'This direct supervised enrollment session has expired or was already used. Please sign in as a researcher and start a fresh participant session.'
+        );
+      }
+      if (/maximum usage|expired|invalid or inactive|inactive/i.test(msg)) {
+        throw new Error(
+          'This recruitment link is unavailable, expired, revoked, or has already reached its usage limit.'
+        );
+      }
       throw new Error('Unable to complete participant registration. Please confirm your profile details and try again.');
     }
 
@@ -1427,6 +1522,48 @@ export const supabaseResearchService = {
     return ((data || []) as RecruitmentLinkRow[]).map(mapRecruitmentLinkRow);
   },
 
+  async createRecruitmentLink(input: CreateRecruitmentLinkInput): Promise<RecruitmentLink> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('create_recruitment_link', {
+      p_label: input.label?.trim() || null,
+      p_max_uses: input.maxUses === undefined ? 1 : input.maxUses,
+      p_expires_in_days: input.expiresInDays ?? null,
+      p_researcher_id: input.researcherId ?? null,
+    });
+
+    if (error) {
+      throw new Error(
+        error.message || 'Unable to generate a new recruitment link. Please verify your permissions and try again.'
+      );
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) {
+      throw new Error('Recruitment link creation did not return a valid link record.');
+    }
+    return mapRecruitmentLinkRow(row as RecruitmentLinkRow);
+  },
+
+  async setRecruitmentLinkActive(linkId: string, isActive: boolean): Promise<RecruitmentLink> {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('set_recruitment_link_active', {
+      p_link_id: linkId,
+      p_is_active: isActive,
+    });
+
+    if (error) {
+      throw new Error(
+        error.message || 'Unable to update recruitment link status. Please verify ownership and try again.'
+      );
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) {
+      throw new Error('Recruitment link status update did not return a valid record.');
+    }
+    return mapRecruitmentLinkRow(row as RecruitmentLinkRow);
+  },
+
   async signOutTeamMember(): Promise<void> {
     if (!isSupabaseConfigured) return;
     const client = requireSupabaseClient();
@@ -1698,7 +1835,7 @@ export const supabaseResearchService = {
     }
 
     // Principal Investigator ('pi') reads full research tables
-    const [pRes, qRes, aiRes, evalRes, followRes, teamRes, eventsRes, timersRes] = await Promise.all([
+    const [pRes, qRes, aiRes, evalRes, followRes, teamRes, eventsRes, timersRes, historyRes] = await Promise.all([
       client.from('participants').select('*').order('created_at', { ascending: false }),
       client.from('questionnaire_responses').select('*').order('created_at', { ascending: false }),
       client
@@ -1710,6 +1847,7 @@ export const supabaseResearchService = {
       client.from('research_team_members').select('*').order('role', { ascending: true }).order('researcher_code', { ascending: true }),
       client.from('research_events').select('*').order('server_timestamp', { ascending: false }).limit(500),
       client.from('case_session_timers').select('*').order('last_opened_at', { ascending: false }),
+      client.from('assessor_score_history').select('*').order('changed_at', { ascending: false }),
     ]);
 
     let finalAiData = (aiRes.data || []) as AiInteractionRow[];
@@ -1765,6 +1903,11 @@ export const supabaseResearchService = {
       };
     });
 
+    const assessorScoreHistory =
+      historyRes.error && isSchemaCompatError(historyRes.error)
+        ? []
+        : ((historyRes.data || []) as AssessorScoreHistoryDbRow[]).map(mapAssessorScoreHistoryRow);
+
     return {
       member,
       operationalParticipants,
@@ -1775,6 +1918,7 @@ export const supabaseResearchService = {
       followupEvents: ((followRes.data || []) as FollowupEventRow[]).map(mapFollowupRow),
       vignetteAnswers,
       assessorScores,
+      assessorScoreHistory,
       teamMembers,
       recruitmentLinks,
       clinicalCases,

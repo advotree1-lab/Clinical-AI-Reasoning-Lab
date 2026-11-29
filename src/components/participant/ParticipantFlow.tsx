@@ -31,11 +31,13 @@ interface ParticipantFlowProps {
   casesLoading?: boolean;
   casesError?: string | null;
   initialReferralToken?: string | null;
+  initialSupervisedHandoffToken?: string | null;
   initialReferralValidation?: RecruitmentTokenValidation | null;
   onCompleteReturnToLogin?: () => void;
 }
 
 const REFERRAL_SESSION_STORAGE_KEY = 'carl_referral_token_v1';
+const SUPERVISED_HANDOFF_STORAGE_KEY = 'carl_supervised_handoff_v1';
 const SUPERVISED_SESSION_STORAGE_KEY = 'carl_supervised_session_v1';
 
 /**
@@ -60,6 +62,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   casesLoading = false,
   casesError = null,
   initialReferralToken = undefined,
+  initialSupervisedHandoffToken = undefined,
   initialReferralValidation = null,
   onCompleteReturnToLogin
 }) => {
@@ -87,9 +90,35 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
       return null;
     }
   });
+  const [supervisedHandoffToken, setSupervisedHandoffToken] = useState<string | null>(() => {
+    if (initialSupervisedHandoffToken !== undefined) return initialSupervisedHandoffToken;
+    try {
+      return sessionStorage.getItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [referralValidation, setReferralValidation] = useState<RecruitmentTokenValidation | null>(
     initialReferralValidation
   );
+
+  useEffect(() => {
+    if (initialReferralToken !== undefined) {
+      setReferralToken(initialReferralToken);
+    }
+  }, [initialReferralToken]);
+
+  useEffect(() => {
+    if (initialSupervisedHandoffToken !== undefined) {
+      setSupervisedHandoffToken(initialSupervisedHandoffToken);
+    }
+  }, [initialSupervisedHandoffToken]);
+
+  useEffect(() => {
+    if (initialReferralValidation !== undefined && initialReferralValidation !== null) {
+      setReferralValidation(initialReferralValidation);
+    }
+  }, [initialReferralValidation]);
 
   const simCases = cases.filter(c => c.stage === 'ai_simulation');
   const postAiCases = cases.filter(c => c.stage === 'post_ai');
@@ -122,21 +151,6 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
     (async () => {
       try {
-        if (referralToken) {
-          try {
-            const validation = await researchStore.validateReferralToken(referralToken);
-            if (active) setReferralValidation(validation);
-          } catch {
-            if (active) {
-              setReferralValidation({
-                isValid: false,
-                researcherCode: null,
-                linkLabel: null
-              });
-            }
-          }
-        }
-
         const snapshot = await researchStore.restoreLiveSession();
         if (!active) return;
 
@@ -162,6 +176,21 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           setRestoredVignetteAnswers(snapshot.vignetteAnswers);
           setStage(dbStageToUiStep(p.currentStage, p.completed));
         } else {
+          if (referralToken) {
+            try {
+              const validation = await researchStore.validateReferralToken(referralToken);
+              if (active) setReferralValidation(validation);
+            } catch {
+              if (active) {
+                setReferralValidation({
+                  isValid: false,
+                  researcherCode: null,
+                  linkLabel: null,
+                  status: 'not_found'
+                });
+              }
+            }
+          }
           setEligibilityConfirmed(false);
           setConsentConfirmed(false);
           setRegistrationConfirmed(false);
@@ -673,8 +702,23 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     try {
       let activeParticipant = currentParticipant;
       if (!activeParticipant) {
-        const validReferralToken =
-          referralToken && referralValidation?.isValid ? referralToken : null;
+        let validReferralToken: string | null = null;
+        if (referralToken) {
+          const freshValidation = await researchStore.validateReferralToken(referralToken);
+          setReferralValidation(freshValidation);
+          if (!freshValidation.isValid) {
+            setStageError(
+              'This recruitment link is unavailable, expired, revoked, or has already been used for enrollment.'
+            );
+            setIsSubmittingStage(false);
+            return;
+          }
+          validReferralToken = referralToken;
+        }
+        const activeHandoffToken = validReferralToken
+          ? null
+          : supervisedHandoffToken?.trim() || null;
+
         activeParticipant = await researchStore.enrollLiveParticipant({
           designation: response.designation,
           designationOther: response.designationOther,
@@ -685,8 +729,17 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           institutionOther: response.hospitalTypeOther,
           formalGenAiTraining: response.formalGenAiTraining,
           consentGiven: true,
-          referralToken: validReferralToken
+          referralToken: validReferralToken,
+          supervisedHandoffToken: activeHandoffToken
         });
+        try {
+          sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
+          sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+          sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        setSupervisedHandoffToken(null);
         setCurrentParticipant(activeParticipant);
         void researchStore
           .logLiveEvent({
@@ -925,6 +978,47 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
       <div className="min-h-[calc(100vh-4rem)] bg-slate-50 py-16 px-4 flex items-center justify-center">
         <div className="bg-white border border-slate-200 rounded-lg px-6 py-5 text-xs font-mono text-slate-700 shadow-2xs">
           Connecting to Clinical AI Reasoning Lab study session...
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    !isDemoMode &&
+    !currentParticipant &&
+    referralToken &&
+    referralValidation &&
+    !referralValidation.isValid
+  ) {
+    const status = referralValidation.status;
+    const statusTitle =
+      status === 'exhausted'
+        ? 'Recruitment Link Already Used'
+        : status === 'expired'
+        ? 'Recruitment Link Expired'
+        : status === 'revoked'
+        ? 'Recruitment Link Revoked'
+        : 'Recruitment Link Unavailable';
+    const statusDescription =
+      status === 'exhausted'
+        ? 'This single-use or capacity-limited study recruitment link has already reached its maximum number of enrollments and cannot accept additional registrations.'
+        : status === 'expired'
+        ? 'This study recruitment link has passed its validity window and is no longer accepting new participant enrollments.'
+        : status === 'revoked'
+        ? 'This study recruitment link has been deactivated by the research team and is no longer active.'
+        : 'This study recruitment link is invalid or unavailable. Please check the URL or request a fresh invitation link from your supervising researcher.';
+
+    return (
+      <div className="min-h-[calc(100vh-4rem)] bg-slate-50 py-14 px-4">
+        <div className="max-w-xl mx-auto bg-white rounded-xl border border-amber-200 p-8 shadow-2xs space-y-4">
+          <div className="text-xs font-mono uppercase tracking-wider text-amber-800 font-bold">
+            Invitation Status · {statusTitle}
+          </div>
+          <h2 className="text-xl font-bold text-slate-900">{statusTitle}</h2>
+          <p className="text-sm text-slate-600 leading-relaxed">{statusDescription}</p>
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+            If you have already started your study session on this device and are seeing this message after clearing browser data, please contact the study coordinator for a replacement invitation link.
+          </div>
         </div>
       </div>
     );

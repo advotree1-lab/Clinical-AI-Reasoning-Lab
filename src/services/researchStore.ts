@@ -10,9 +10,11 @@ import {
   CaseStage,
   ParticipantSessionSnapshot,
   RecruitmentTokenValidation,
+  RecruitmentLink,
   ResearchEventType,
   ResearchTeamMember,
   ResearcherPortalDataset,
+  SupervisedHandoff,
   CdssOptionOrderItem
 } from '../types';
 import { PARTICIPANT_DEMO_CASES } from '../data/participantCases';
@@ -23,6 +25,7 @@ import {
   SubmitAiInteractionInput,
   SubmitVignetteAnswerInput,
   SubmitAssessorScoreInput,
+  CreateRecruitmentLinkInput,
   CaseTimerOpenResult
 } from './supabaseResearchService';
 
@@ -376,6 +379,10 @@ class ResearchStore {
     return supabaseResearchService.logResearchEvent(input);
   }
 
+  public createSupervisedHandoff(): Promise<SupervisedHandoff> {
+    return supabaseResearchService.createSupervisedHandoff();
+  }
+
   public startFreshAnonymousParticipantSession(): Promise<string> {
     return supabaseResearchService.startFreshAnonymousParticipantSession();
   }
@@ -406,6 +413,14 @@ class ResearchStore {
 
   public fetchPermittedRecruitmentLinks() {
     return supabaseResearchService.fetchPermittedRecruitmentLinks();
+  }
+
+  public createLiveRecruitmentLink(input: CreateRecruitmentLinkInput): Promise<RecruitmentLink> {
+    return supabaseResearchService.createRecruitmentLink(input);
+  }
+
+  public setLiveRecruitmentLinkActive(linkId: string, isActive: boolean): Promise<RecruitmentLink> {
+    return supabaseResearchService.setRecruitmentLinkActive(linkId, isActive);
   }
 
   public signOutTeamMember(): Promise<void> {

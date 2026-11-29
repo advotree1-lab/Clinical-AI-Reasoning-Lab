@@ -6,7 +6,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Play,
-  ShieldAlert
+  ShieldAlert,
+  Plus
 } from 'lucide-react';
 import {
   RecruitmentLink,
@@ -40,56 +41,88 @@ export const EnrollmentPrepView: React.FC<EnrollmentPrepViewProps> = ({
   const [isStarting, setIsStarting] = useState<boolean>(false);
   const [startError, setStartError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const [isCreatingLink, setIsCreatingLink] = useState<boolean>(false);
+
+  const loadLinks = async (isActiveMount: () => boolean) => {
     setLinksLoading(true);
     setLinksError(null);
+    try {
+      const fetched = await researchStore.fetchPermittedRecruitmentLinks();
+      if (!isActiveMount()) return;
+      setLinks(fetched);
 
-    researchStore
-      .fetchPermittedRecruitmentLinks()
-      .then(fetched => {
-        if (!active) return;
-        setLinks(fetched);
-
-        // Pre-select the first active, non-expired link belonging to this member (or first available)
-        const activeLinks = fetched.filter(l => {
-          const notExpired = !l.expiresAt || new Date(l.expiresAt) > new Date();
-          const hasUsesLeft = l.maxUses === null || l.maxUses === undefined || l.usesCount < l.maxUses;
-          return l.isActive && notExpired && hasUsesLeft;
-        });
-
-        const ownPreferred = activeLinks.find(l => l.researcherId === member.id) || activeLinks[0];
-        if (ownPreferred) {
-          setSelectedToken(ownPreferred.token);
-          setManualTokenInput(ownPreferred.token);
-          setValidation({
-            isValid: true,
-            researcherCode: member.role === 'pi' ? null : member.researcherCode,
-            linkLabel: ownPreferred.label ?? null
-          });
-          // Validate via RPC to show exact researcherCode attribution
-          void researchStore
-            .validateReferralToken(ownPreferred.token)
-            .then(res => {
-              if (active) setValidation(res);
-            })
-            .catch(() => undefined);
-        }
-      })
-      .catch(err => {
-        if (!active) return;
-        setLinksError(
-          err instanceof Error ? err.message : 'Unable to load recruitment links. Please try again.'
-        );
-      })
-      .finally(() => {
-        if (active) setLinksLoading(false);
+      const activeLinks = fetched.filter(l => {
+        const notExpired = !l.expiresAt || new Date(l.expiresAt) > new Date();
+        const hasUsesLeft = l.maxUses === null || l.maxUses === undefined || l.usesCount < l.maxUses;
+        return l.isActive && notExpired && hasUsesLeft;
       });
 
+      const ownPreferred =
+        activeLinks.find(l => l.researcherId === member.id) ||
+        (member.role === 'pi' ? activeLinks[0] : undefined);
+      if (ownPreferred) {
+        setSelectedToken(ownPreferred.token);
+        setManualTokenInput(ownPreferred.token);
+        setValidation({
+          isValid: true,
+          researcherCode: member.role === 'pi' ? null : member.researcherCode,
+          linkLabel: ownPreferred.label ?? null
+        });
+        void researchStore
+          .validateReferralToken(ownPreferred.token)
+          .then(res => {
+            if (isActiveMount()) setValidation(res);
+          })
+          .catch(() => undefined);
+      } else {
+        setSelectedToken('');
+        setManualTokenInput('');
+        setValidation(null);
+      }
+    } catch (err) {
+      if (!isActiveMount()) return;
+      setLinksError(
+        err instanceof Error ? err.message : 'Unable to load recruitment links. Please try again.'
+      );
+    } finally {
+      if (isActiveMount()) setLinksLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    void loadLinks(() => active);
     return () => {
       active = false;
     };
   }, [member.id, member.researcherCode, member.role]);
+
+  const handleGenerateSupervisedLink = async () => {
+    if (isCreatingLink || isStarting) return;
+    setStartError(null);
+    setIsCreatingLink(true);
+    try {
+      const created = await researchStore.createLiveRecruitmentLink({
+        label: `${member.researcherCode} Supervised Enrollment Link`,
+        maxUses: null,
+        expiresInDays: null,
+        researcherId: member.id
+      });
+      setLinks(prev => [created, ...prev]);
+      setSelectedToken(created.token);
+      setManualTokenInput(created.token);
+      const res = await researchStore.validateReferralToken(created.token);
+      setValidation(res);
+    } catch (err) {
+      setStartError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to create an attribution link automatically. Please create one in Recruitment Links or contact the PI.'
+      );
+    } finally {
+      setIsCreatingLink(false);
+    }
+  };
 
   const handleSelectLink = async (token: string) => {
     setSelectedToken(token);
@@ -142,9 +175,8 @@ export const EnrollmentPrepView: React.FC<EnrollmentPrepViewProps> = ({
 
     const tokenToUse = selectedToken.trim() || null;
 
-    // For researchers, require a valid active token if they have entered one or if active links exist
     if (manualTokenInput.trim() && (!validation || !validation.isValid)) {
-      setStartError('Please validate a valid active recruitment token or clear the token field.');
+      setStartError('Please validate a valid active recruitment token or clear the token field to use Direct Supervised Enrollment.');
       return;
     }
 
@@ -272,31 +304,92 @@ export const EnrollmentPrepView: React.FC<EnrollmentPrepViewProps> = ({
                   );
                 })}
 
-                {member.role === 'pi' && (
-                  <label
-                    className={`flex items-center gap-2.5 p-3 rounded-lg border text-xs cursor-pointer ${
-                      selectedToken === '' && !manualTokenInput.trim()
-                        ? 'bg-teal-50/70 border-teal-600'
-                        : 'bg-white border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="recruitmentLink"
-                      disabled={isStarting}
-                      checked={selectedToken === '' && !manualTokenInput.trim()}
-                      onChange={() => void handleSelectLink('')}
-                      className="text-teal-600 focus:ring-teal-600"
-                    />
-                    <span className="font-medium text-slate-700">
-                      Direct Enrollment (No referral link attribution)
-                    </span>
-                  </label>
+                {!links.some(l => {
+                  const isExpired = l.expiresAt ? new Date(l.expiresAt) < new Date() : false;
+                  const maxReached =
+                    l.maxUses !== null && l.maxUses !== undefined && l.usesCount >= l.maxUses;
+                  return l.isActive && !isExpired && !maxReached;
+                }) && (
+                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2.5">
+                    <p>
+                      All existing recruitment links are expired, inactive, or have reached their usage limit. You can proceed with <strong>Direct Supervised Enrollment</strong> below (attributed to your account without a link) or generate a new link.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isCreatingLink || isStarting}
+                      onClick={() => void handleGenerateSupervisedLink()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:bg-slate-400 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>
+                        {isCreatingLink ? 'Creating Link...' : 'Generate Active Attribution Link'}
+                      </span>
+                    </button>
+                  </div>
                 )}
+
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs cursor-pointer ${
+                    selectedToken === '' && !manualTokenInput.trim()
+                      ? 'bg-teal-50/70 border-teal-600'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="recruitmentLink"
+                    disabled={isStarting}
+                    checked={selectedToken === '' && !manualTokenInput.trim()}
+                    onChange={() => void handleSelectLink('')}
+                    className="text-teal-600 focus:ring-teal-600 mt-0.5"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 block">
+                      Direct Supervised Enrollment (No recruitment link)
+                    </span>
+                    <span className="text-[11px] text-slate-600">
+                      Automatically attributes this participant to{' '}
+                      <strong className="font-mono">{member.researcherCode}</strong> ({member.fullName}) via server-verified session handoff before sign-out.
+                    </span>
+                  </div>
+                </label>
               </div>
             ) : (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                No pre-assigned recruitment links were found for your account. You can validate a referral token manually below or proceed with direct supervised enrollment.
+              <div className="space-y-3">
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-teal-600 bg-teal-50/70 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    name="recruitmentLink"
+                    disabled={isStarting}
+                    checked={!manualTokenInput.trim()}
+                    onChange={() => void handleSelectLink('')}
+                    className="text-teal-600 focus:ring-teal-600 mt-0.5"
+                  />
+                  <div>
+                    <span className="font-semibold text-slate-900 block">
+                      Direct Supervised Enrollment (No recruitment link)
+                    </span>
+                    <span className="text-[11px] text-slate-600">
+                      No recruitment links are needed for in-person/supervised enrollment. This participant will be attributed directly to{' '}
+                      <strong className="font-mono">{member.researcherCode}</strong> ({member.fullName}).
+                    </span>
+                  </div>
+                </label>
+
+                <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span>
+                    Prefer to track enrollments under a specific cohort link instead?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isCreatingLink || isStarting}
+                    onClick={() => void handleGenerateSupervisedLink()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-white hover:bg-teal-50 border border-teal-300 disabled:opacity-50 rounded-lg transition-colors cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isCreatingLink ? 'Creating Link...' : 'Optional: Generate Recruitment Link'}</span>
+                  </button>
+                </div>
               </div>
             )}
 

@@ -4,7 +4,7 @@ export type AppRoute = 'home' | 'pi' | 'researcher' | 'participant';
 
 export type TeamMemberRole = 'pi' | 'researcher' | 'assessor';
 
-export type RecruitmentSource = 'direct' | 'team';
+export type RecruitmentSource = 'direct' | 'team' | 'direct_supervised';
 
 export type ParticipantCompletionStatus =
   | 'registered'
@@ -403,10 +403,25 @@ export interface ResearchEventRecord {
   serverTimestamp?: string;
 }
 
+export type RecruitmentLinkValidationStatus =
+  | 'valid'
+  | 'revoked'
+  | 'expired'
+  | 'exhausted'
+  | 'inactive_researcher'
+  | 'not_found';
+
 export interface RecruitmentTokenValidation {
   isValid: boolean;
   researcherCode: string | null;
   linkLabel: string | null;
+  status?: RecruitmentLinkValidationStatus;
+}
+
+export interface SupervisedHandoff {
+  handoffToken: string;
+  researcherCode: string;
+  expiresAt: string;
 }
 
 export interface ParticipantSessionSnapshot {
@@ -449,9 +464,14 @@ export interface ResearcherOperationalParticipant {
   recruitmentSource: RecruitmentSource;
   recruitedBy: string | null;
   researcherCode: string | null;
+  recruitmentLinkId?: string | null;
+  recruitmentLinkLabel?: string | null;
   currentStage: number;
   completionStatus: ParticipantCompletionStatus;
   completed: boolean;
+  questionnaireCompletedAt?: string | null;
+  cdssCompletedAt?: string | null;
+  vignettesCompletedAt?: string | null;
   lastActivityAt: string;
   createdAt: string;
   completedAt: string | null;
@@ -483,6 +503,18 @@ export interface AssessorScoreRecord {
   updatedAt: string;
 }
 
+export interface AssessorScoreHistoryRecord {
+  id: string;
+  assessorScoreId: string;
+  vignetteAnswerId: string;
+  assessorId: string;
+  assessorSlot: 1 | 2;
+  previousTotal?: number | null;
+  newTotal: number;
+  notes?: string;
+  changedAt: string;
+}
+
 export interface ResearcherPortalDataset {
   member: ResearchTeamMember;
   operationalParticipants: ResearcherOperationalParticipant[];
@@ -493,6 +525,7 @@ export interface ResearcherPortalDataset {
   followupEvents: CdssFollowupEvent[];
   vignetteAnswers: VignetteAnswerRecord[];
   assessorScores: AssessorScoreRecord[];
+  assessorScoreHistory?: AssessorScoreHistoryRecord[];
   teamMembers: ResearchTeamMember[];
   recruitmentLinks: RecruitmentLink[];
   clinicalCases: ClinicalCase[];

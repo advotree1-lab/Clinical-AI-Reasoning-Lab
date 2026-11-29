@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS public.participants (
     consent_given BOOLEAN NOT NULL CHECK (consent_given = true),
     is_demo BOOLEAN NOT NULL DEFAULT false CHECK (is_demo = false),
     -- Immutable recruitment attribution
-    recruitment_source TEXT NOT NULL CHECK (recruitment_source IN ('direct', 'team')),
+    recruitment_source TEXT NOT NULL CHECK (recruitment_source IN ('direct', 'team', 'direct_supervised')),
     recruited_by UUID REFERENCES public.research_team_members(id) ON DELETE RESTRICT,
     researcher_code VARCHAR(32),
     recruitment_link_id UUID REFERENCES public.recruitment_links(id) ON DELETE RESTRICT,
@@ -171,8 +171,22 @@ CREATE TABLE IF NOT EXISTS public.participants (
     CONSTRAINT attribution_integrity CHECK (
         (recruitment_source = 'direct' AND recruited_by IS NULL AND researcher_code IS NULL AND recruitment_link_id IS NULL)
         OR
+        (recruitment_source = 'direct_supervised' AND recruited_by IS NOT NULL AND researcher_code IS NOT NULL AND recruitment_link_id IS NULL)
+        OR
         (recruitment_source = 'team' AND recruited_by IS NOT NULL AND researcher_code IS NOT NULL)
     )
+);
+
+CREATE TABLE IF NOT EXISTS public.supervised_handoffs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    handoff_token VARCHAR(96) NOT NULL UNIQUE,
+    researcher_id UUID NOT NULL REFERENCES public.research_team_members(id) ON DELETE CASCADE,
+    researcher_code VARCHAR(32) NOT NULL,
+    created_by_auth_user_id UUID NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    consumed_by_participant_id UUID REFERENCES public.participants(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS public.questionnaire_responses (
@@ -437,6 +451,8 @@ CREATE INDEX IF NOT EXISTS idx_team_members_auth_user ON public.research_team_me
 CREATE INDEX IF NOT EXISTS idx_team_members_role_active ON public.research_team_members(role, is_active);
 CREATE INDEX IF NOT EXISTS idx_recruitment_links_researcher ON public.recruitment_links(researcher_id);
 CREATE INDEX IF NOT EXISTS idx_recruitment_links_token_active ON public.recruitment_links(token, is_active);
+CREATE INDEX IF NOT EXISTS idx_supervised_handoffs_token ON public.supervised_handoffs(handoff_token);
+CREATE INDEX IF NOT EXISTS idx_supervised_handoffs_researcher ON public.supervised_handoffs(researcher_id);
 
 CREATE INDEX IF NOT EXISTS idx_participants_auth_user ON public.participants(auth_user_id);
 CREATE INDEX IF NOT EXISTS idx_participants_recruited_by ON public.participants(recruited_by);
@@ -567,6 +583,7 @@ CREATE TRIGGER trg_participants_immutable
 
 ALTER TABLE public.research_team_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.recruitment_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.supervised_handoffs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.clinical_cases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.clinical_case_answer_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
@@ -772,11 +789,14 @@ CREATE POLICY "research_events_select_own_or_pi"
 -- ==============================================================================
 
 -- 6.1 validate_recruitment_token
+DROP FUNCTION IF EXISTS public.validate_recruitment_token(TEXT);
+
 CREATE OR REPLACE FUNCTION public.validate_recruitment_token(p_token TEXT)
 RETURNS TABLE (
     is_valid BOOLEAN,
     researcher_code TEXT,
-    link_label TEXT
+    link_label TEXT,
+    link_status TEXT
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -784,37 +804,124 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_clean_token TEXT := NULLIF(BTRIM(p_token), '');
-    v_res_code TEXT;
-    v_label TEXT;
+    v_link public.recruitment_links;
+    v_member public.research_team_members;
 BEGIN
     IF v_clean_token IS NULL THEN
-        RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT;
+        RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT, 'not_found'::TEXT;
         RETURN;
     END IF;
 
-    SELECT m.researcher_code, rl.label
-    INTO v_res_code, v_label
+    SELECT * INTO v_link
     FROM public.recruitment_links rl
-    JOIN public.research_team_members m ON m.id = rl.researcher_id
     WHERE rl.token = v_clean_token
-      AND rl.is_active = true
-      AND m.is_active = true
-      AND (rl.expires_at IS NULL OR rl.expires_at > NOW())
-      AND (rl.max_uses IS NULL OR rl.uses_count < rl.max_uses)
     LIMIT 1;
 
-    IF v_res_code IS NULL THEN
-        RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT;
-    ELSE
-        RETURN QUERY SELECT true, v_res_code, v_label;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false, NULL::TEXT, NULL::TEXT, 'not_found'::TEXT;
+        RETURN;
     END IF;
+
+    IF v_link.is_active IS DISTINCT FROM true THEN
+        RETURN QUERY SELECT false, NULL::TEXT, v_link.label, 'revoked'::TEXT;
+        RETURN;
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.research_team_members m
+    WHERE m.id = v_link.researcher_id
+      AND m.is_active = true
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT false, NULL::TEXT, v_link.label, 'inactive_researcher'::TEXT;
+        RETURN;
+    END IF;
+
+    IF v_link.expires_at IS NOT NULL AND v_link.expires_at <= NOW() THEN
+        RETURN QUERY SELECT false, NULL::TEXT, v_link.label, 'expired'::TEXT;
+        RETURN;
+    END IF;
+
+    IF v_link.max_uses IS NOT NULL AND v_link.uses_count >= v_link.max_uses THEN
+        RETURN QUERY SELECT false, NULL::TEXT, v_link.label, 'exhausted'::TEXT;
+        RETURN;
+    END IF;
+
+    RETURN QUERY SELECT true, v_member.researcher_code::TEXT, v_link.label, 'valid'::TEXT;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.validate_recruitment_token(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.validate_recruitment_token(TEXT) TO anon, authenticated;
 
+-- 6.1b create_supervised_handoff (captures authenticated researcher/PI BEFORE sign-out)
+DROP FUNCTION IF EXISTS public.create_supervised_handoff();
+
+CREATE OR REPLACE FUNCTION public.create_supervised_handoff()
+RETURNS TABLE (
+    handoff_token TEXT,
+    researcher_code TEXT,
+    expires_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_member public.research_team_members;
+    v_token TEXT;
+    v_expires_at TIMESTAMPTZ := NOW() + INTERVAL '12 hours';
+BEGIN
+    IF v_uid IS NULL OR COALESCE((auth.jwt() ->> 'is_anonymous')::BOOLEAN, false) THEN
+        RAISE EXCEPTION 'Authenticated research team credentials required.';
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.research_team_members
+    WHERE auth_user_id = v_uid
+      AND is_active = true
+      AND role IN ('pi', 'researcher')
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Active Principal Investigator or Researcher membership required.';
+    END IF;
+
+    LOOP
+        v_token := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+        EXIT WHEN NOT EXISTS (
+            SELECT 1 FROM public.supervised_handoffs sh WHERE sh.handoff_token = v_token
+        );
+    END LOOP;
+
+    INSERT INTO public.supervised_handoffs (
+        handoff_token,
+        researcher_id,
+        researcher_code,
+        created_by_auth_user_id,
+        expires_at
+    )
+    VALUES (
+        v_token,
+        v_member.id,
+        v_member.researcher_code,
+        v_uid,
+        v_expires_at
+    );
+
+    RETURN QUERY SELECT v_token, v_member.researcher_code::TEXT, v_expires_at;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_supervised_handoff() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_supervised_handoff() TO authenticated;
+
 -- 6.2 enroll_participant
+DROP FUNCTION IF EXISTS public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT);
+DROP FUNCTION IF EXISTS public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.enroll_participant(
     p_designation TEXT,
     p_designation_other TEXT DEFAULT NULL,
@@ -825,7 +932,8 @@ CREATE OR REPLACE FUNCTION public.enroll_participant(
     p_institution_other TEXT DEFAULT NULL,
     p_formal_genai_training BOOLEAN DEFAULT false,
     p_consent_given BOOLEAN DEFAULT false,
-    p_referral_token TEXT DEFAULT NULL
+    p_referral_token TEXT DEFAULT NULL,
+    p_supervised_handoff_token TEXT DEFAULT NULL
 )
 RETURNS TABLE (
     participant_id UUID,
@@ -841,8 +949,10 @@ DECLARE
     v_uid UUID := auth.uid();
     v_existing public.participants;
     v_link public.recruitment_links;
+    v_handoff public.supervised_handoffs;
     v_member public.research_team_members;
     v_clean_token TEXT := NULLIF(BTRIM(p_referral_token), '');
+    v_clean_handoff TEXT := NULLIF(BTRIM(p_supervised_handoff_token), '');
     v_rec_source TEXT := 'direct';
     v_rec_by UUID := NULL;
     v_res_code VARCHAR(32) := NULL;
@@ -874,7 +984,7 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Resolve optional referral token authoritatively server-side
+    -- Resolve optional referral token OR server-issued direct supervised handoff token
     IF v_clean_token IS NOT NULL THEN
         SELECT * INTO v_link
         FROM public.recruitment_links
@@ -910,6 +1020,38 @@ BEGIN
         v_rec_by := v_member.id;
         v_res_code := v_member.researcher_code;
         v_link_id := v_link.id;
+    ELSIF v_clean_handoff IS NOT NULL THEN
+        SELECT * INTO v_handoff
+        FROM public.supervised_handoffs
+        WHERE handoff_token = v_clean_handoff
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Invalid supervised handoff token.';
+        END IF;
+
+        IF v_handoff.consumed_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Supervised handoff token has already been used.';
+        END IF;
+
+        IF v_handoff.expires_at <= NOW() THEN
+            RAISE EXCEPTION 'Supervised handoff token has expired.';
+        END IF;
+
+        SELECT * INTO v_member
+        FROM public.research_team_members
+        WHERE id = v_handoff.researcher_id
+          AND is_active = true
+          AND role IN ('pi', 'researcher');
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Supervising researcher account is inactive.';
+        END IF;
+
+        v_rec_source := 'direct_supervised';
+        v_rec_by := v_member.id;
+        v_res_code := v_member.researcher_code;
+        v_link_id := NULL;
     END IF;
 
     v_new_code := 'DOC-' || LPAD(nextval('public.participant_code_seq')::TEXT, 6, '0');
@@ -966,12 +1108,19 @@ BEGIN
     )
     RETURNING id INTO v_new_id;
 
+    IF v_handoff.id IS NOT NULL THEN
+        UPDATE public.supervised_handoffs
+        SET consumed_at = NOW(),
+            consumed_by_participant_id = v_new_id
+        WHERE id = v_handoff.id;
+    END IF;
+
     RETURN QUERY SELECT v_new_id, v_new_code::TEXT, v_rec_source, v_res_code::TEXT;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.enroll_participant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, BOOLEAN, TEXT, TEXT) TO authenticated;
 
 -- 6.3 submit_questionnaire
 CREATE OR REPLACE FUNCTION public.submit_questionnaire(
@@ -2040,6 +2189,8 @@ GRANT EXECUTE ON FUNCTION public.log_research_event(UUID, TEXT, INT, VARCHAR, JS
 -- ==============================================================================
 
 -- Operational participant view for researchers (excludes demographics & clinical answers)
+DROP FUNCTION IF EXISTS public.get_researcher_operational_participants();
+
 CREATE OR REPLACE FUNCTION public.get_researcher_operational_participants()
 RETURNS TABLE (
     participant_id UUID,
@@ -2047,9 +2198,14 @@ RETURNS TABLE (
     recruitment_source TEXT,
     recruited_by UUID,
     researcher_code VARCHAR(32),
+    recruitment_link_id UUID,
+    recruitment_link_label TEXT,
     current_stage INT,
     completion_status TEXT,
     completed BOOLEAN,
+    questionnaire_completed_at TIMESTAMPTZ,
+    cdss_completed_at TIMESTAMPTZ,
+    vignettes_completed_at TIMESTAMPTZ,
     last_activity_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ
@@ -2060,11 +2216,16 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_uid UUID := auth.uid();
     v_member public.research_team_members;
 BEGIN
+    IF v_uid IS NULL OR COALESCE((auth.jwt() ->> 'is_anonymous')::BOOLEAN, false) THEN
+        RAISE EXCEPTION 'Authenticated research team credentials required.';
+    END IF;
+
     SELECT * INTO v_member
     FROM public.research_team_members
-    WHERE auth_user_id = auth.uid() AND is_active = true
+    WHERE auth_user_id = v_uid AND is_active = true
     LIMIT 1;
 
     IF NOT FOUND THEN
@@ -2078,20 +2239,191 @@ BEGIN
         p.recruitment_source,
         p.recruited_by,
         p.researcher_code,
+        p.recruitment_link_id,
+        rl.label,
         p.current_stage,
         p.completion_status,
         p.completed,
+        p.questionnaire_completed_at,
+        p.cdss_completed_at,
+        p.vignettes_completed_at,
         p.last_activity_at,
         p.created_at,
         p.completed_at
     FROM public.participants p
+    LEFT JOIN public.recruitment_links rl ON rl.id = p.recruitment_link_id
     WHERE v_member.role = 'pi'
-       OR p.recruited_by = v_member.id;
+       OR p.recruited_by = v_member.id
+       OR rl.researcher_id = v_member.id
+       OR (
+           p.researcher_code IS NOT NULL
+           AND UPPER(BTRIM(p.researcher_code)) = UPPER(BTRIM(v_member.researcher_code))
+       )
+    ORDER BY p.created_at DESC;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.get_researcher_operational_participants() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_researcher_operational_participants() TO authenticated;
+
+-- Create unpredictable server-issued recruitment link (Researcher: own links only; PI: self or any active researcher)
+DROP FUNCTION IF EXISTS public.create_recruitment_link(TEXT, INT, INT, UUID);
+
+CREATE OR REPLACE FUNCTION public.create_recruitment_link(
+    p_label TEXT DEFAULT NULL,
+    p_max_uses INT DEFAULT 1,
+    p_expires_in_days INT DEFAULT NULL,
+    p_researcher_id UUID DEFAULT NULL
+)
+RETURNS public.recruitment_links
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_member public.research_team_members;
+    v_target_researcher_id UUID;
+    v_target_member public.research_team_members;
+    v_token TEXT;
+    v_expires_at TIMESTAMPTZ := NULL;
+    v_created public.recruitment_links;
+BEGIN
+    IF v_uid IS NULL OR COALESCE((auth.jwt() ->> 'is_anonymous')::BOOLEAN, false) THEN
+        RAISE EXCEPTION 'Authenticated research team credentials required.';
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.research_team_members
+    WHERE auth_user_id = v_uid
+      AND is_active = true
+      AND role IN ('pi', 'researcher')
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Active Principal Investigator or Researcher membership required.';
+    END IF;
+
+    IF p_researcher_id IS NOT NULL AND p_researcher_id <> v_member.id AND v_member.role <> 'pi' THEN
+        RAISE EXCEPTION 'Researchers may only generate recruitment links for their own account.';
+    END IF;
+
+    v_target_researcher_id := COALESCE(p_researcher_id, v_member.id);
+
+    SELECT * INTO v_target_member
+    FROM public.research_team_members
+    WHERE id = v_target_researcher_id
+      AND is_active = true
+      AND role IN ('pi', 'researcher')
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Target researcher account must be active.';
+    END IF;
+
+    IF p_max_uses IS NOT NULL AND p_max_uses <= 0 THEN
+        RAISE EXCEPTION 'Maximum uses must be a positive integer or unlimited (NULL).';
+    END IF;
+
+    IF p_expires_in_days IS NOT NULL THEN
+        IF p_expires_in_days <= 0 OR p_expires_in_days > 3650 THEN
+            RAISE EXCEPTION 'Expiry days must be between 1 and 3650.';
+        END IF;
+        v_expires_at := NOW() + make_interval(days => p_expires_in_days);
+    END IF;
+
+    -- CSPRNG 144-bit URL-safe hex token (no researcher IDs or roles embedded)
+    LOOP
+        v_token := encode(gen_random_bytes(18), 'hex');
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM public.recruitment_links WHERE token = v_token);
+    END LOOP;
+
+    INSERT INTO public.recruitment_links (
+        researcher_id,
+        token,
+        label,
+        is_active,
+        max_uses,
+        uses_count,
+        expires_at,
+        created_at
+    )
+    VALUES (
+        v_target_researcher_id,
+        v_token,
+        NULLIF(BTRIM(p_label), ''),
+        true,
+        p_max_uses,
+        0,
+        v_expires_at,
+        NOW()
+    )
+    RETURNING * INTO v_created;
+
+    RETURN v_created;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_recruitment_link(TEXT, INT, INT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_recruitment_link(TEXT, INT, INT, UUID) TO authenticated;
+
+-- Revoke or reactivate a recruitment link (Researcher: own links only; PI: any link)
+DROP FUNCTION IF EXISTS public.set_recruitment_link_active(UUID, BOOLEAN);
+
+CREATE OR REPLACE FUNCTION public.set_recruitment_link_active(
+    p_link_id UUID,
+    p_is_active BOOLEAN
+)
+RETURNS public.recruitment_links
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_member public.research_team_members;
+    v_link public.recruitment_links;
+    v_updated public.recruitment_links;
+BEGIN
+    IF v_uid IS NULL OR COALESCE((auth.jwt() ->> 'is_anonymous')::BOOLEAN, false) THEN
+        RAISE EXCEPTION 'Authenticated research team credentials required.';
+    END IF;
+
+    SELECT * INTO v_member
+    FROM public.research_team_members
+    WHERE auth_user_id = v_uid
+      AND is_active = true
+      AND role IN ('pi', 'researcher')
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Active Principal Investigator or Researcher membership required.';
+    END IF;
+
+    SELECT * INTO v_link
+    FROM public.recruitment_links
+    WHERE id = p_link_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Recruitment link not found.';
+    END IF;
+
+    IF v_member.role <> 'pi' AND v_link.researcher_id <> v_member.id THEN
+        RAISE EXCEPTION 'Unauthorized: you may only manage your own recruitment links.';
+    END IF;
+
+    UPDATE public.recruitment_links
+    SET is_active = COALESCE(p_is_active, false)
+    WHERE id = p_link_id
+    RETURNING * INTO v_updated;
+
+    RETURN v_updated;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.set_recruitment_link_active(UUID, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_recruitment_link_active(UUID, BOOLEAN) TO authenticated;
 
 -- Vignette answer-key comparison view for active PI & Researcher team members
 -- (Excludes participant demographics, questionnaire answers, and CDSS misleading metadata)
@@ -2162,10 +2494,19 @@ BEGIN
         ak.acceptable_alternatives
     FROM public.vignette_answers va
     JOIN public.participants p ON p.id = va.participant_id
+    LEFT JOIN public.recruitment_links rl ON rl.id = p.recruitment_link_id
     JOIN public.clinical_cases cc ON cc.id = va.case_id
     JOIN public.clinical_case_answer_keys ak ON ak.case_id = cc.id
     WHERE cc.stage = 'post_ai'
-      AND (v_member.role = 'pi' OR p.recruited_by = v_member.id)
+      AND (
+          v_member.role = 'pi'
+          OR p.recruited_by = v_member.id
+          OR rl.researcher_id = v_member.id
+          OR (
+              p.researcher_code IS NOT NULL
+              AND UPPER(BTRIM(p.researcher_code)) = UPPER(BTRIM(v_member.researcher_code))
+          )
+      )
     ORDER BY va.submitted_at DESC;
 END;
 $$;

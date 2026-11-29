@@ -6,120 +6,468 @@ import {
   AiInteractionRecord,
   CdssFollowupEvent,
   ClinicalCase,
+  RecruitmentLink,
+  ResearchTeamMember,
   ResearcherOperationalParticipant
 } from '../../types';
+import {
+  computeParticipantWorkflowStats,
+  getParticipantWorkflowCategory
+} from '../../utils/recruitmentStats';
 import {
   evaluateMatchedGoldStandard,
   getEffectiveDisplayedOrder,
   resolveGoldStandardOptionId,
   resolveOptionIdFromDiagnosis
 } from '../../utils/cdssOptions';
+import { formatRecruitmentAttributionLabel } from '../../utils/enrollmentAttribution';
+
+interface PiResearcherOverviewTableProps {
+  participants: Participant[];
+  operationalParticipants: ResearcherOperationalParticipant[];
+  teamMembers: ResearchTeamMember[];
+  selectedResearcherId?: string;
+  onSelectResearcher?: (researcherKey: string) => void;
+}
+
+export const PiResearcherOverviewTable: React.FC<PiResearcherOverviewTableProps> = ({
+  participants,
+  operationalParticipants,
+  teamMembers,
+  selectedResearcherId = 'all',
+  onSelectResearcher
+}) => {
+  const sourceList: (Participant | ResearcherOperationalParticipant)[] =
+    participants.length > 0 ? participants : operationalParticipants;
+
+  const recruiters = teamMembers.filter(
+    t => t.role === 'researcher' || t.role === 'pi'
+  );
+  const recruiterIds = new Set(recruiters.map(r => r.id));
+
+  const memberByCode = new Map<string, ResearchTeamMember>();
+  recruiters.forEach(tm => {
+    if (tm.researcherCode) memberByCode.set(tm.researcherCode.trim().toLowerCase(), tm);
+  });
+
+  const groupedByResearcher = new Map<string, (Participant | ResearcherOperationalParticipant)[]>();
+  const directItems: (Participant | ResearcherOperationalParticipant)[] = [];
+  const seenParticipantKeys = new Set<string>();
+
+  for (const item of sourceList) {
+    const dedupKey = 'participantId' in item ? item.participantId : item.id;
+    if (seenParticipantKeys.has(dedupKey)) continue;
+    seenParticipantKeys.add(dedupKey);
+
+    const matchedId =
+      (item.recruitedBy && recruiterIds.has(item.recruitedBy) ? item.recruitedBy : undefined) ||
+      (item.researcherCode
+        ? memberByCode.get(item.researcherCode.trim().toLowerCase())?.id
+        : undefined) ||
+      item.recruitedBy ||
+      undefined;
+
+    if (matchedId) {
+      const arr = groupedByResearcher.get(matchedId) || [];
+      arr.push(item);
+      groupedByResearcher.set(matchedId, arr);
+    } else {
+      directItems.push(item);
+    }
+  }
+
+  const rows = recruiters.map(tm => {
+    const items = groupedByResearcher.get(tm.id) || [];
+    return {
+      key: tm.id,
+      label: tm.fullName,
+      code: tm.researcherCode,
+      roleLabel: tm.role === 'pi' ? 'Principal Investigator' : 'Researcher',
+      stats: computeParticipantWorkflowStats(items)
+    };
+  });
+
+  // Include any unmapped recruitedBy IDs defensively
+  groupedByResearcher.forEach((items, recId) => {
+    if (!recruiters.some(r => r.id === recId)) {
+      const sampleCode = items[0]?.researcherCode || recId.slice(0, 8);
+      rows.push({
+        key: recId,
+        label: sampleCode,
+        code: sampleCode,
+        roleLabel: 'Researcher',
+        stats: computeParticipantWorkflowStats(items)
+      });
+    }
+  });
+
+  if (directItems.length > 0) {
+    rows.push({
+      key: 'direct',
+      label: 'Direct / Unattributed Enrollment',
+      code: 'DIRECT',
+      roleLabel: 'No Referral Link',
+      stats: computeParticipantWorkflowStats(directItems)
+    });
+  }
+
+  const totals = computeParticipantWorkflowStats(sourceList);
+
+  return (
+    <div className="p-5 sm:p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">
+            Researcher Recruitment Overview
+          </h3>
+          <p className="text-xs text-slate-500">
+            Real-time recruitment and study completion counts per research team member. Click any researcher row to filter the participant table below.
+          </p>
+        </div>
+        {selectedResearcherId !== 'all' && onSelectResearcher && (
+          <button
+            type="button"
+            onClick={() => onSelectResearcher('all')}
+            className="px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Show All Researchers
+          </button>
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">
+          No researchers or recruited participants recorded yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                <th className="p-3 font-semibold">Researcher</th>
+                <th className="p-3 font-semibold text-right">Total Recruited</th>
+                <th className="p-3 font-semibold text-right">Started</th>
+                <th className="p-3 font-semibold text-right">In Progress</th>
+                <th className="p-3 font-semibold text-right">Completed</th>
+                <th className="p-3 font-semibold text-right">Not Started</th>
+                <th className="p-3 font-semibold text-right">Withdrawn</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map(r => {
+                const isSelected = selectedResearcherId === r.key;
+                return (
+                  <tr
+                    key={r.key}
+                    onClick={() =>
+                      onSelectResearcher?.(isSelected ? 'all' : r.key)
+                    }
+                    className={`transition-colors ${
+                      onSelectResearcher ? 'cursor-pointer' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-teal-50/80 hover:bg-teal-50'
+                        : 'hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <td className="p-3">
+                      <div className="font-semibold text-slate-900">{r.label}</div>
+                      <div className="font-mono text-[11px] text-slate-500">
+                        {r.code} · {r.roleLabel}
+                      </div>
+                    </td>
+                    <td className="p-3 text-right font-mono font-bold text-slate-900 tabular-nums">
+                      {r.stats.totalRecruited}
+                    </td>
+                    <td className="p-3 text-right font-mono text-slate-800 tabular-nums">
+                      {r.stats.started}
+                    </td>
+                    <td className="p-3 text-right font-mono text-teal-700 font-semibold tabular-nums">
+                      {r.stats.inProgress}
+                    </td>
+                    <td className="p-3 text-right font-mono text-emerald-700 font-bold tabular-nums">
+                      {r.stats.completed}
+                    </td>
+                    <td className="p-3 text-right font-mono text-slate-600 tabular-nums">
+                      {r.stats.notStarted}
+                    </td>
+                    <td className="p-3 text-right font-mono text-rose-700 tabular-nums">
+                      {r.stats.withdrawn}
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr className="border-t-2 border-slate-200 bg-slate-50/80 font-bold">
+                <td className="p-3 text-slate-900">Total Study Cohort</td>
+                <td className="p-3 text-right font-mono text-slate-900 tabular-nums">
+                  {totals.totalRecruited}
+                </td>
+                <td className="p-3 text-right font-mono text-slate-800 tabular-nums">
+                  {totals.started}
+                </td>
+                <td className="p-3 text-right font-mono text-teal-700 tabular-nums">
+                  {totals.inProgress}
+                </td>
+                <td className="p-3 text-right font-mono text-emerald-700 tabular-nums">
+                  {totals.completed}
+                </td>
+                <td className="p-3 text-right font-mono text-slate-600 tabular-nums">
+                  {totals.notStarted}
+                </td>
+                <td className="p-3 text-right font-mono text-rose-700 tabular-nums">
+                  {totals.withdrawn}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      {directItems.length > 0 && (
+        <p className="text-[11px] text-slate-500">
+          Note: <strong>Direct / Unattributed Enrollment</strong> reflects participants registered without a valid recruitment link token (for example, direct enrollment or sessions launched without an active referral token).
+        </p>
+      )}
+    </div>
+  );
+};
 
 interface OperationalParticipantsTableProps {
   participants: Participant[];
   operationalParticipants: ResearcherOperationalParticipant[];
   isPiOrDemo: boolean;
+  teamMembers?: ResearchTeamMember[];
+  recruitmentLinks?: RecruitmentLink[];
+  currentMember?: ResearchTeamMember | null;
+  researcherFilter?: string;
+  onResearcherFilterChange?: (value: string) => void;
 }
 
 export const OperationalParticipantsTable: React.FC<OperationalParticipantsTableProps> = ({
   participants,
   operationalParticipants,
-  isPiOrDemo
+  isPiOrDemo,
+  teamMembers = [],
+  recruitmentLinks = [],
+  currentMember = null,
+  researcherFilter: controlledResearcherFilter,
+  onResearcherFilterChange
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [internalResearcherFilter, setInternalResearcherFilter] = useState<string>('all');
+
+  const activeResearcherFilter = controlledResearcherFilter ?? internalResearcherFilter;
+  const setActiveResearcherFilter = (val: string) => {
+    if (onResearcherFilterChange) {
+      onResearcherFilterChange(val);
+    } else {
+      setInternalResearcherFilter(val);
+    }
+  };
+
+  const memberById = new Map<string, ResearchTeamMember>();
+  const memberByCode = new Map<string, ResearchTeamMember>();
+  teamMembers.forEach(t => {
+    memberById.set(t.id, t);
+    if (t.researcherCode) memberByCode.set(t.researcherCode.trim().toLowerCase(), t);
+  });
+  if (currentMember) {
+    memberById.set(currentMember.id, currentMember);
+    if (currentMember.researcherCode) {
+      memberByCode.set(currentMember.researcherCode.trim().toLowerCase(), currentMember);
+    }
+  }
+
+  const linkById = new Map<string, RecruitmentLink>();
+  recruitmentLinks.forEach(l => linkById.set(l.id, l));
 
   const rows =
     isPiOrDemo && participants.length > 0
-      ? participants.map(p => ({
-          id: p.id,
-          code: p.code,
-          recruitmentSource: p.recruitmentSource || 'direct',
-          researcherCode: p.researcherCode || 'Direct',
-          currentStage: p.currentStage,
-          completionStatus: p.completionStatus || (p.completed ? 'completed' : 'in_progress'),
-          completed: p.completed,
-          designation: p.designation === 'Other' && p.designationOther ? p.designationOther : p.designation,
-          specialty: p.specialty === 'Other' && p.specialtyOther ? p.specialtyOther : p.specialty,
-          questionnaireCompletedAt: p.questionnaireCompletedAt,
-          cdssCompletedAt: p.cdssCompletedAt,
-          vignettesCompletedAt: p.vignettesCompletedAt,
-          lastActivityAt: p.lastActivityAt || p.createdAt,
-          createdAt: p.createdAt
-        }))
-      : operationalParticipants.map(op => ({
-          id: op.participantId,
-          code: op.code,
-          recruitmentSource: op.recruitmentSource,
-          researcherCode: op.researcherCode || 'Direct',
-          currentStage: op.currentStage,
-          completionStatus: op.completionStatus,
-          completed: op.completed,
-          designation: null as string | null,
-          specialty: null as string | null,
-          questionnaireCompletedAt: null as string | null,
-          cdssCompletedAt: null as string | null,
-          vignettesCompletedAt: null as string | null,
-          lastActivityAt: op.lastActivityAt,
-          createdAt: op.createdAt
-        }));
+      ? participants.map(p => {
+          const link = p.recruitmentLinkId ? linkById.get(p.recruitmentLinkId) : undefined;
+          const recruiter =
+            (p.recruitedBy ? memberById.get(p.recruitedBy) : undefined) ||
+            (p.researcherCode
+              ? memberByCode.get(p.researcherCode.trim().toLowerCase())
+              : undefined) ||
+            (link?.researcherId ? memberById.get(link.researcherId) : undefined);
+          const resolvedResearcherId = recruiter?.id ?? p.recruitedBy ?? link?.researcherId ?? null;
+          const category = getParticipantWorkflowCategory(p);
+          return {
+            id: p.id,
+            code: p.code,
+            recruitmentSource: p.recruitmentSource || 'direct',
+            recruitedBy: p.recruitedBy ?? null,
+            resolvedResearcherId,
+            researcherCode: p.researcherCode || recruiter?.researcherCode || null,
+            researcherDisplay: resolvedResearcherId
+              ? recruiter
+                ? `${recruiter.fullName} (${recruiter.researcherCode})`
+                : p.researcherCode || 'Assigned Researcher'
+              : p.researcherCode || 'Direct',
+            recruitmentLinkDisplay: formatRecruitmentAttributionLabel(
+              p.recruitmentSource,
+              link ? link.label || `Link ${link.token.slice(0, 8)}…` : null
+            ),
+            currentStage: p.currentStage,
+            completionStatus: p.completionStatus || (p.completed ? 'completed' : 'in_progress'),
+            workflowCategory: category,
+            completed: p.completed,
+            designation:
+              p.designation === 'Other' && p.designationOther
+                ? p.designationOther
+                : p.designation,
+            specialty:
+              p.specialty === 'Other' && p.specialtyOther ? p.specialtyOther : p.specialty,
+            questionnaireCompletedAt: p.questionnaireCompletedAt,
+            cdssCompletedAt: p.cdssCompletedAt,
+            vignettesCompletedAt: p.vignettesCompletedAt,
+            lastActivityAt: p.lastActivityAt || p.createdAt,
+            createdAt: p.registeredAt || p.createdAt,
+            completedAt: p.completedAt ?? null
+          };
+        })
+      : operationalParticipants.map(op => {
+          const link = op.recruitmentLinkId ? linkById.get(op.recruitmentLinkId) : undefined;
+          const recruiter =
+            (op.recruitedBy ? memberById.get(op.recruitedBy) : undefined) ||
+            (op.researcherCode
+              ? memberByCode.get(op.researcherCode.trim().toLowerCase())
+              : undefined) ||
+            (link?.researcherId ? memberById.get(link.researcherId) : undefined);
+          const resolvedResearcherId = recruiter?.id ?? op.recruitedBy ?? link?.researcherId ?? null;
+          const category = getParticipantWorkflowCategory(op);
+          return {
+            id: op.participantId,
+            code: op.code,
+            recruitmentSource: op.recruitmentSource,
+            recruitedBy: op.recruitedBy ?? null,
+            resolvedResearcherId,
+            researcherCode: op.researcherCode || recruiter?.researcherCode || null,
+            researcherDisplay: resolvedResearcherId
+              ? recruiter
+                ? `${recruiter.fullName} (${recruiter.researcherCode})`
+                : op.researcherCode || 'Assigned Researcher'
+              : op.researcherCode || 'Direct',
+            recruitmentLinkDisplay: formatRecruitmentAttributionLabel(
+              op.recruitmentSource,
+              op.recruitmentLinkLabel ||
+                link?.label ||
+                (op.recruitmentLinkId
+                  ? `Link ${link ? link.token.slice(0, 8) : op.recruitmentLinkId.slice(0, 8)}…`
+                  : null)
+            ),
+            currentStage: op.currentStage,
+            completionStatus: op.completionStatus,
+            workflowCategory: category,
+            completed: op.completed,
+            designation: null as string | null,
+            specialty: null as string | null,
+            questionnaireCompletedAt: op.questionnaireCompletedAt ?? null,
+            cdssCompletedAt: op.cdssCompletedAt ?? null,
+            vignettesCompletedAt: op.vignettesCompletedAt ?? null,
+            lastActivityAt: op.lastActivityAt,
+            createdAt: op.createdAt,
+            completedAt: op.completedAt ?? null
+          };
+        });
 
   const filtered = rows.filter(r => {
-    const matchesStatus = statusFilter === 'all' || r.completionStatus === statusFilter;
+    const matchesStatus = statusFilter === 'all' || r.workflowCategory === statusFilter;
+    const matchesResearcher =
+      !isPiOrDemo ||
+      activeResearcherFilter === 'all' ||
+      (activeResearcherFilter === 'direct'
+        ? !r.resolvedResearcherId
+        : r.resolvedResearcherId === activeResearcherFilter);
     const q = search.trim().toLowerCase();
     const matchesSearch =
       !q ||
       r.code.toLowerCase().includes(q) ||
-      (r.researcherCode || '').toLowerCase().includes(q) ||
+      (r.researcherDisplay || '').toLowerCase().includes(q) ||
+      (r.recruitmentLinkDisplay || '').toLowerCase().includes(q) ||
       (r.designation || '').toLowerCase().includes(q) ||
       (r.specialty || '').toLowerCase().includes(q);
-    return matchesStatus && matchesSearch;
+    return matchesStatus && matchesResearcher && matchesSearch;
   });
 
   const stageName = (dbStage: number, done: boolean) => {
     if (done || dbStage >= 7) return 'Completed (8/8)';
     if (dbStage === 4) return 'Questionnaire (5/8)';
-    if (dbStage === 5) return 'CDSS (6/8)';
-    if (dbStage === 6) return 'Vignettes (7/8)';
+    if (dbStage === 5) return 'CDSS Cases (6/8)';
+    if (dbStage === 6) return 'Unaided Vignettes (7/8)';
     return `Stage ${dbStage}`;
   };
 
+  const statusDisplay = (category: ReturnType<typeof getParticipantWorkflowCategory>) => {
+    switch (category) {
+      case 'completed':
+        return { label: 'Completed', className: 'text-emerald-700 font-semibold' };
+      case 'in_progress':
+        return { label: 'In Progress', className: 'text-teal-700 font-semibold' };
+      case 'not_started':
+        return { label: 'Not Started', className: 'text-amber-700 font-semibold' };
+      case 'withdrawn':
+        return { label: 'Withdrawn', className: 'text-rose-700 font-semibold' };
+    }
+  };
+
+  const researcherFilterOptions = teamMembers.filter(
+    t => t.role === 'researcher' || t.role === 'pi'
+  );
+
   return (
     <div className="p-5 sm:p-6 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
         <div>
           <h3 className="text-base font-bold text-slate-900">
-            Enrolled Participants &amp; Study Progress ({filtered.length})
+            Participant Recruitment &amp; Progress Tracking ({filtered.length})
           </h3>
           <p className="text-xs text-slate-500">
             {isPiOrDemo
-              ? 'Participant progression, demographics, and milestone timestamps.'
-              : 'Operational status roster scoped to participants recruited via your team referral links (demographics and clinical responses remain masked).'}
+              ? 'Full cohort attribution, recruitment link provenance, milestones, and completion dates.'
+              : 'Participants attributed to your recruitment links (demographics and clinical responses remain masked).'}
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search DOC code..."
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Search DOC code or link..."
               className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 bg-white focus:outline-none focus:border-teal-600"
             />
           </div>
 
+          {isPiOrDemo && researcherFilterOptions.length > 0 && (
+            <select
+              value={activeResearcherFilter}
+              onChange={e => setActiveResearcherFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 bg-white"
+            >
+              <option value="all">All Researchers</option>
+              {researcherFilterOptions.map(tm => (
+                <option key={tm.id} value={tm.id}>
+                  {tm.fullName} ({tm.researcherCode})
+                </option>
+              ))}
+              <option value="direct">Direct / Unattributed</option>
+            </select>
+          )}
+
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={e => setStatusFilter(e.target.value)}
             className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 bg-white"
           >
             <option value="all">All Statuses</option>
             <option value="completed">Completed</option>
             <option value="in_progress">In Progress</option>
-            <option value="registered">Registered</option>
-            <option value="abandoned">Abandoned</option>
+            <option value="not_started">Not Started</option>
+            <option value="withdrawn">Withdrawn / Incomplete</option>
           </select>
         </div>
       </div>
@@ -133,60 +481,60 @@ export const OperationalParticipantsTable: React.FC<OperationalParticipantsTable
           <table className="w-full text-xs text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
-                <th className="p-3 font-semibold">Participant Code</th>
-                {isPiOrDemo && <th className="p-3 font-semibold">Designation &amp; Specialty</th>}
-                <th className="p-3 font-semibold">Recruitment</th>
-                <th className="p-3 font-semibold">Current Stage</th>
-                <th className="p-3 font-semibold">Status</th>
-                {isPiOrDemo && <th className="p-3 font-semibold">Milestones</th>}
-                <th className="p-3 font-semibold">Last Activity</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Participant ID</th>
+                {isPiOrDemo && (
+                  <th className="p-3 font-semibold whitespace-nowrap">Designation &amp; Specialty</th>
+                )}
+                <th className="p-3 font-semibold whitespace-nowrap">Responsible Researcher</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Recruitment Link</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Recruitment Date</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Study Progress</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Completion Status</th>
+                <th className="p-3 font-semibold whitespace-nowrap">Date of Completion</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map(r => (
-                <tr key={r.id} className="hover:bg-slate-50/70">
-                  <td className="p-3 font-mono font-bold text-slate-900">{r.code}</td>
-                  {isPiOrDemo && (
-                    <td className="p-3">
-                      <div className="font-medium text-slate-900">{r.designation}</div>
-                      <div className="text-[11px] text-slate-500">{r.specialty}</div>
+              {filtered.map(r => {
+                const st = statusDisplay(r.workflowCategory);
+                return (
+                  <tr key={r.id} className="hover:bg-slate-50/70">
+                    <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                      {r.code}
                     </td>
-                  )}
-                  <td className="p-3 font-mono text-slate-700">
-                    {r.recruitmentSource === 'team' ? r.researcherCode : 'Direct'}
-                  </td>
-                  <td className="p-3 text-slate-700">{stageName(r.currentStage, r.completed)}</td>
-                  <td className="p-3 font-mono">
-                    <span
-                      className={
-                        r.completionStatus === 'completed'
-                          ? 'text-emerald-700 font-semibold'
-                          : r.completionStatus === 'abandoned'
-                          ? 'text-rose-700 font-semibold'
-                          : 'text-teal-700 font-semibold'
-                      }
-                    >
-                      {r.completionStatus === 'completed'
-                        ? 'Completed'
-                        : r.completionStatus === 'in_progress'
-                        ? 'In Progress'
-                        : r.completionStatus === 'registered'
-                        ? 'Registered'
-                        : 'Abandoned'}
-                    </span>
-                  </td>
-                  {isPiOrDemo && (
-                    <td className="p-3 font-mono text-[11px] text-slate-600">
-                      Q: {r.questionnaireCompletedAt ? 'Done' : 'Pending'} · CDSS:{' '}
-                      {r.cdssCompletedAt ? 'Done' : 'Pending'} · Vig:{' '}
-                      {r.vignettesCompletedAt ? 'Done' : 'Pending'}
+                    {isPiOrDemo && (
+                      <td className="p-3">
+                        <div className="font-medium text-slate-900">{r.designation}</div>
+                        <div className="text-[11px] text-slate-500">{r.specialty}</div>
+                      </td>
+                    )}
+                    <td className="p-3 text-slate-700 whitespace-nowrap">
+                      {r.researcherDisplay}
                     </td>
-                  )}
-                  <td className="p-3 font-mono text-[11px] text-slate-500">
-                    {new Date(r.lastActivityAt).toLocaleString()}
-                  </td>
-                </tr>
-              ))}
+                    <td className="p-3 text-slate-700 max-w-[200px] truncate" title={r.recruitmentLinkDisplay}>
+                      {r.recruitmentLinkDisplay}
+                    </td>
+                    <td className="p-3 font-mono text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
+                      {new Date(r.createdAt).toLocaleDateString()}
+                    </td>
+                    <td className="p-3 text-slate-700 whitespace-nowrap">
+                      <div>{stageName(r.currentStage, r.completed)}</div>
+                      {isPiOrDemo && (
+                        <div className="font-mono text-[10px] text-slate-500 mt-0.5">
+                          Q: {r.questionnaireCompletedAt ? 'Done' : 'Pending'} · CDSS:{' '}
+                          {r.cdssCompletedAt ? 'Done' : 'Pending'} · Vig:{' '}
+                          {r.vignettesCompletedAt ? 'Done' : 'Pending'}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 font-mono whitespace-nowrap">
+                      <span className={st.className}>{st.label}</span>
+                    </td>
+                    <td className="p-3 font-mono text-[11px] text-slate-600 whitespace-nowrap tabular-nums">
+                      {r.completedAt ? new Date(r.completedAt).toLocaleDateString() : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
