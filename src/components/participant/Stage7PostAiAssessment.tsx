@@ -16,10 +16,28 @@ import {
   shouldShuffleVignetteOptions
 } from '../../utils/vignetteOptions';
 
+export interface VignetteFormState {
+  selectedOptionId: string;
+  mostLikelyDiagnosis: string;
+  customOtherDiagnosis: string;
+  redFlags: string;
+  nextStep: string;
+  confidence: number;
+}
+
+export interface Stage7DraftState {
+  answers: Record<string, VignetteFormState>;
+  currentCaseIndex: number;
+}
+
 interface Stage7PostAiAssessmentProps {
   cases: ParticipantClinicalCase[];
-  participant: Participant;
+  participant: Participant | null;
   isDemoMode: boolean;
+  isSubmissionEnabled?: boolean;
+  submissionBlockedMessage?: string | null;
+  draftState?: Stage7DraftState | null;
+  onDraftStateChange?: (next: Stage7DraftState) => void;
   initialAnswers?: VignetteAnswerRecord[];
   onOpenCase?: (caseId: string, displayedOptionOrder?: CdssOptionOrderItem[]) => Promise<void> | void;
   onHeartbeatTimer?: (caseId: string, deltaSeconds: number) => Promise<void> | void;
@@ -33,19 +51,14 @@ interface Stage7PostAiAssessmentProps {
   isTimerPaused?: boolean;
 }
 
-interface VignetteFormState {
-  selectedOptionId: string;
-  mostLikelyDiagnosis: string;
-  customOtherDiagnosis: string;
-  redFlags: string;
-  nextStep: string;
-  confidence: number;
-}
-
 export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   cases,
   participant,
   isDemoMode,
+  isSubmissionEnabled = true,
+  submissionBlockedMessage = null,
+  draftState = null,
+  onDraftStateChange,
   initialAnswers = [],
   onOpenCase,
   onHeartbeatTimer,
@@ -54,6 +67,9 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   onLogEvent,
   isTimerPaused = false
 }) => {
+  const effectiveParticipantId = participant?.id ?? 'preview';
+  const canPersistLive = Boolean(participant) && isSubmissionEnabled;
+
   const [submittedAnswers, setSubmittedAnswers] = useState<Record<string, VignetteAnswerRecord>>(() => {
     const map: Record<string, VignetteAnswerRecord> = {};
     initialAnswers.forEach(a => {
@@ -63,6 +79,13 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   });
 
   const [currentCaseIndex, setCurrentCaseIndex] = useState(() => {
+    if (
+      draftState &&
+      draftState.currentCaseIndex >= 0 &&
+      draftState.currentCaseIndex < Math.max(1, cases.length)
+    ) {
+      return draftState.currentCaseIndex;
+    }
     if (cases.length === 0) return 0;
     const firstUnsubmitted = cases.findIndex(
       c => !initialAnswers.some(a => a.caseId === c.id)
@@ -71,7 +94,7 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   });
 
   const [answers, setAnswers] = useState<Record<string, VignetteFormState>>(() => {
-    const map: Record<string, VignetteFormState> = {};
+    const map: Record<string, VignetteFormState> = { ...(draftState?.answers || {}) };
     initialAnswers.forEach(ans => {
       const matchedCase = cases.find(c => c.id === ans.caseId);
       const isOptionMatch = matchedCase?.mcqOptions.includes(ans.mostLikelyDiagnosis);
@@ -109,37 +132,43 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   const [isCompletingStage, setIsCompletingStage] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const onDraftStateChangeRef = React.useRef(onDraftStateChange);
+  onDraftStateChangeRef.current = onDraftStateChange;
+  useEffect(() => {
+    onDraftStateChangeRef.current?.({
+      answers,
+      currentCaseIndex
+    });
+  }, [answers, currentCaseIndex]);
+
   const currentCase = cases[currentCaseIndex];
   const currentSubmittedRecord = currentCase ? submittedAnswers[currentCase.id] : undefined;
   const isCurrentSubmittedLocked = Boolean(currentSubmittedRecord);
 
-  const firstUnsubmittedIndex = cases.findIndex(c => !submittedAnswers[c.id]);
-  const maxUnlockedIndex =
-    firstUnsubmittedIndex === -1 ? Math.max(0, cases.length - 1) : firstUnsubmittedIndex;
-
-  const handleOpenCaseWithOrder = onOpenCase
-    ? (caseId: string) => {
-        const targetCase = cases.find(c => c.id === caseId);
-        const order = targetCase
-          ? buildDisplayedVignetteOptions(
-              participant.id,
-              targetCase.id,
-              targetCase.mcqOptions,
-              targetCase.caseNumber
-            )
-          : undefined;
-        return onOpenCase(caseId, order);
-      }
-    : undefined;
+  const handleOpenCaseWithOrder =
+    onOpenCase && canPersistLive
+      ? (caseId: string) => {
+          const targetCase = cases.find(c => c.id === caseId);
+          const order = targetCase
+            ? buildDisplayedVignetteOptions(
+                effectiveParticipantId,
+                targetCase.id,
+                targetCase.mcqOptions,
+                targetCase.caseNumber
+              )
+            : undefined;
+          return onOpenCase(caseId, order);
+        }
+      : undefined;
 
   const { flushCurrent, getLocalTiming } = useCaseActiveTimer({
     caseId: currentCase?.id,
     isLocked: isCurrentSubmittedLocked,
-    isPaused: isTimerPaused,
+    isPaused: isTimerPaused || !canPersistLive,
     isDemoMode,
     onOpenCase: handleOpenCaseWithOrder,
-    onHeartbeatTimer,
-    onLogEvent
+    onHeartbeatTimer: canPersistLive ? onHeartbeatTimer : undefined,
+    onLogEvent: canPersistLive ? onLogEvent : undefined
   });
 
   useEffect(() => {
@@ -161,7 +190,7 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
     currentSubmittedRecord.displayedOptionOrder.length > 0
       ? currentSubmittedRecord.displayedOptionOrder
       : buildDisplayedVignetteOptions(
-          participant.id,
+          effectiveParticipantId,
           currentCase.id,
           currentCase.mcqOptions,
           currentCase.caseNumber
@@ -232,15 +261,9 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
 
   const handleSelectCase = async (idx: number) => {
     if (idx < 0 || idx >= cases.length) return;
-    const targetCase = cases[idx];
-    const canVisit = Boolean(submittedAnswers[targetCase.id]) || idx <= maxUnlockedIndex;
-    if (!canVisit) {
-      setErrorMessage(
-        `Vignette ${idx + 1} is locked until Vignette ${maxUnlockedIndex + 1} is completed.`
-      );
-      return;
+    if (canPersistLive) {
+      await flushCurrent();
     }
-    await flushCurrent();
     setCurrentCaseIndex(idx);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -258,6 +281,14 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
   };
 
   const handleSubmitCurrentCase = async (): Promise<Record<string, VignetteAnswerRecord> | null> => {
+    if (!participant || !isSubmissionEnabled) {
+      setErrorMessage(
+        submissionBlockedMessage ||
+          'Please complete Consent (Stage 3), Registration (Stage 4), Questionnaire (Stage 5), and CDSS Cases (Stage 6) before submitting clinical vignettes. Your draft responses have been preserved.'
+      );
+      return null;
+    }
+
     const validationErr = validateCurrent(currentAnswer);
     if (validationErr) {
       setErrorMessage(validationErr);
@@ -274,8 +305,8 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
       if (isDemoMode) {
         const timing = getLocalTiming(currentCase.id);
         const demoAnswer: VignetteAnswerRecord = {
-          id: `post-${participant.id}-${currentCase.id}`,
-          participantId: participant.id,
+          id: `post-${effectiveParticipantId}-${currentCase.id}`,
+          participantId: effectiveParticipantId,
           caseId: currentCase.id,
           stage: 'post_ai',
           isDemo: true,
@@ -293,7 +324,7 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
         };
         if (onSubmitCase) {
           await onSubmitCase({
-            participantId: participant.id,
+            participantId: effectiveParticipantId,
             caseId: currentCase.id,
             mostLikelyDiagnosis: demoAnswer.mostLikelyDiagnosis,
             selectedOptionId: resolvedOptId || undefined,
@@ -350,11 +381,8 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
     const anyUnsubmittedIdx = cases.findIndex(c => !latestMap[c.id]);
 
     if (isCurrentSubmittedLocked && currentCaseIndex < cases.length - 1) {
-      const nextTarget = currentCaseIndex + 1;
-      if (submittedAnswers[cases[nextTarget].id] || nextTarget <= maxUnlockedIndex) {
-        await handleSelectCase(nextTarget);
-        return;
-      }
+      await handleSelectCase(currentCaseIndex + 1);
+      return;
     }
 
     if (nextUnsubmittedIdx >= 0) {
@@ -411,43 +439,59 @@ export const Stage7PostAiAssessment: React.FC<Stage7PostAiAssessmentProps> = ({
             </h2>
           </div>
 
-          {/* Sequential Case Stepper */}
+          {/* Free Case Stepper */}
           <div className="flex items-center gap-1.5 self-start sm:self-auto flex-wrap">
             <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mr-1">
               Vignettes ({Object.keys(submittedAnswers).length}/{cases.length}):
             </span>
             {cases.map((c, i) => {
               const isSubmitted = Boolean(submittedAnswers[c.id]);
-              const isLockedFuture = !isSubmitted && i > maxUnlockedIndex;
+              const draft = answers[c.id];
+              const hasDraft =
+                !isSubmitted &&
+                Boolean(
+                  draft &&
+                    (draft.selectedOptionId ||
+                      draft.mostLikelyDiagnosis.trim() ||
+                      draft.redFlags.trim() ||
+                      draft.nextStep.trim())
+                );
               return (
                 <button
                   key={c.id}
                   type="button"
-                  disabled={isLockedFuture}
                   onClick={() => void handleSelectCase(i)}
                   title={
                     isSubmitted
-                      ? `Vignette ${i + 1} submitted (locked read-only)`
-                      : isLockedFuture
-                      ? `Vignette ${i + 1} locked until Vignette ${maxUnlockedIndex + 1} is submitted`
-                      : `Vignette ${i + 1} (current)`
+                      ? `Vignette ${i + 1} submitted (read-only)`
+                      : hasDraft
+                      ? `Vignette ${i + 1} (draft saved)`
+                      : `Vignette ${i + 1}`
                   }
-                  className={`w-8 h-8 rounded text-xs font-mono font-bold flex items-center justify-center transition-colors ${
-                    isLockedFuture ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
-                  } ${
+                  className={`w-8 h-8 rounded text-xs font-mono font-bold flex items-center justify-center transition-colors cursor-pointer ${
                     i === currentCaseIndex
                       ? 'bg-slate-900 text-white'
                       : isSubmitted
                       ? 'bg-emerald-50 text-emerald-800 font-semibold border border-emerald-300 hover:bg-emerald-100'
-                      : 'bg-slate-100 text-slate-400 border border-slate-200'
+                      : hasDraft
+                      ? 'bg-teal-50 text-teal-800 border border-teal-300 hover:bg-teal-100'
+                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
                   }`}
                 >
-                  {isLockedFuture ? <Lock className="w-3 h-3" /> : i + 1}
+                  {i + 1}
                 </button>
               );
             })}
           </div>
         </div>
+
+        {!isDemoMode && !canPersistLive && (
+          <div className="mt-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+            <strong className="font-semibold text-amber-900">Free Navigation Preview:</strong>{' '}
+            {submissionBlockedMessage ||
+              'You can browse all 6 clinical vignettes and draft responses freely. To save and submit responses for the study, complete Stages 3–6 first.'}
+          </div>
+        )}
 
         {/* Clinical Vignette Box */}
         <div className="mt-6 space-y-4">

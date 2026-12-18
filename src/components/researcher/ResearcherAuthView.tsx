@@ -76,7 +76,7 @@ export const ResearcherAuthView: React.FC<ResearcherAuthViewProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Return to Portal Selection</span>
+            <span>Return to Study Welcome</span>
           </button>
         </div>
 

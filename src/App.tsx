@@ -7,8 +7,16 @@ import {
 } from './types';
 import { researchStore } from './services/researchStore';
 import { Navbar, PortalNavbarView } from './components/layout/Navbar';
-import { PublicPortalHome } from './components/home/PublicPortalHome';
 import { ParticipantFlow } from './components/participant/ParticipantFlow';
+import {
+  AuthSessionType,
+  RequestedRouteIntent,
+  canClientNavigateToView,
+  detectRequestedRouteFromLocation,
+  getStaffLoginRouteForIntent,
+  isStaffRouteIntent,
+  resolveNonTeamRoute
+} from './utils/appRouting';
 
 const ResearcherAuthView = lazy(() =>
   import('./components/researcher/ResearcherAuthView').then(m => ({
@@ -36,40 +44,13 @@ const REFERRAL_SESSION_STORAGE_KEY = 'carl_referral_token_v1';
 const SUPERVISED_HANDOFF_STORAGE_KEY = 'carl_supervised_handoff_v1';
 const SUPERVISED_SESSION_STORAGE_KEY = 'carl_supervised_session_v1';
 
-type RequestedRouteIntent =
-  | 'home'
-  | 'pi_login'
-  | 'researcher_login'
-  | 'pi_dashboard'
-  | 'researcher_dashboard'
-  | 'enrollment_prep'
-  | 'participant_attempt';
-
 function detectRequestedRoute(): RequestedRouteIntent {
   if (typeof window === 'undefined') return 'home';
-  const path = window.location.pathname.toLowerCase();
-  const hash = window.location.hash.toLowerCase();
-  const portalParam = new URLSearchParams(window.location.search).get('portal')?.toLowerCase();
-
-  if (
-    hash.includes('participant') ||
-    path.includes('participant') ||
-    portalParam === 'participant'
-  ) {
-    return 'participant_attempt';
-  }
-  if (hash.includes('pi-dashboard')) return 'pi_dashboard';
-  if (hash.includes('pi') || path.endsWith('/pi') || portalParam === 'pi') return 'pi_login';
-  if (hash.includes('enroll')) return 'enrollment_prep';
-  if (hash.includes('researcher-dashboard')) return 'researcher_dashboard';
-  if (
-    hash.includes('researcher') ||
-    path.endsWith('/researcher') ||
-    portalParam === 'researcher'
-  ) {
-    return 'researcher_login';
-  }
-  return 'home';
+  return detectRequestedRouteFromLocation(
+    window.location.pathname,
+    window.location.hash,
+    window.location.search
+  );
 }
 
 function getReferralTokenFromUrl(): string | null {
@@ -101,19 +82,19 @@ function updateUrlHashSafely(targetHash: string, clearRefParam: boolean = false)
 }
 
 export default function App() {
-  const [appView, setAppView] = useState<PortalNavbarView>('home');
+  const [appView, setAppView] = useState<PortalNavbarView>('participant_session');
   const [authBootstrapped, setAuthBootstrapped] = useState<boolean>(false);
 
   const [settings, setSettings] = useState<ResearchProtocolSettings>(() =>
     researchStore.getSettings()
   );
   const [teamMember, setTeamMember] = useState<ResearchTeamMember | null>(null);
-  const [authSessionType, setAuthSessionType] = useState<
-    'none' | 'anonymous_participant' | 'authenticated_user'
-  >('none');
+  const [authSessionType, setAuthSessionType] = useState<AuthSessionType>('none');
   const [unauthorizedNotice, setUnauthorizedNotice] = useState<string | null>(null);
 
-  // Supervised participant session context
+  // Participant study session context (direct open access, referral link, or supervised handoff)
+  const [participantSessionNonce, setParticipantSessionNonce] = useState<number>(0);
+  const [isSupervisedSession, setIsSupervisedSession] = useState<boolean>(false);
   const [supervisedToken, setSupervisedToken] = useState<string | null>(null);
   const [supervisedHandoffToken, setSupervisedHandoffToken] = useState<string | null>(null);
   const [supervisedValidation, setSupervisedValidation] =
@@ -150,21 +131,51 @@ export default function App() {
   const routeWithVerifiedSession = useCallback(async () => {
     const requested = detectRequestedRoute();
 
+    const clearStoredAttribution = () => {
+      try {
+        sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
+        sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      setIsSupervisedSession(false);
+      setSupervisedToken(null);
+      setSupervisedHandoffToken(null);
+      setSupervisedValidation(null);
+    };
+
+    const validateAndEnterWithUrlRef = async (refToken: string) => {
+      const validation = await researchStore.validateReferralToken(refToken).catch(() => ({
+        isValid: false,
+        researcherCode: null,
+        linkLabel: null,
+        status: 'not_found' as const
+      }));
+      setSupervisedToken(refToken);
+      setSupervisedHandoffToken(null);
+      setSupervisedValidation(validation);
+      setIsSupervisedSession(false);
+      if (validation.isValid) {
+        try {
+          sessionStorage.setItem(REFERRAL_SESSION_STORAGE_KEY, refToken);
+          sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        void loadParticipantCasesFromSupabase();
+      }
+    };
+
     if (!researchStore.isLiveSupabaseAvailable()) {
       setTeamMember(null);
       setAuthSessionType('none');
-      if (requested === 'pi_login' || requested === 'pi_dashboard') {
-        setAppView('pi_login');
-        updateUrlHashSafely('#/pi-login');
-      } else if (
-        requested === 'researcher_login' ||
-        requested === 'researcher_dashboard' ||
-        requested === 'enrollment_prep'
-      ) {
-        setAppView('researcher_login');
-        updateUrlHashSafely('#/researcher-login');
+      if (isStaffRouteIntent(requested)) {
+        const staffRoute = getStaffLoginRouteForIntent(requested);
+        setAppView(staffRoute.view);
+        updateUrlHashSafely(staffRoute.hash);
       } else {
-        setAppView('home');
+        setAppView('participant_session');
         updateUrlHashSafely('#/');
       }
       setAuthBootstrapped(true);
@@ -184,11 +195,8 @@ export default function App() {
           setUnauthorizedNotice(
             'Your account is not yet authorised for this research platform. Please contact the Principal Investigator.'
           );
-          setAppView(
-            requested === 'pi_login' || requested === 'pi_dashboard'
-              ? 'pi_login'
-              : 'researcher_login'
-          );
+          const staffRoute = getStaffLoginRouteForIntent(requested);
+          setAppView(staffRoute.view);
           return;
         }
 
@@ -222,158 +230,91 @@ export default function App() {
         return;
       }
 
-      if (sType === 'anonymous_participant') {
-        const urlRefToken = getReferralTokenFromUrl();
-        let hasSupervisedFlag = false;
-        try {
-          hasSupervisedFlag = sessionStorage.getItem(SUPERVISED_SESSION_STORAGE_KEY) === '1';
-        } catch {
-          hasSupervisedFlag = false;
-        }
+      const urlRefToken = getReferralTokenFromUrl();
+      let hasSupervisedFlag = false;
+      let storedRef: string | null = null;
+      let storedHandoff: string | null = null;
+      try {
+        hasSupervisedFlag = sessionStorage.getItem(SUPERVISED_SESSION_STORAGE_KEY) === '1';
+        storedRef = sessionStorage.getItem(REFERRAL_SESSION_STORAGE_KEY);
+        storedHandoff = sessionStorage.getItem(SUPERVISED_HANDOFF_STORAGE_KEY);
+      } catch {
+        hasSupervisedFlag = false;
+        storedRef = null;
+        storedHandoff = null;
+      }
 
-        const snapshot = await researchStore.restoreLiveSession().catch(() => null);
-        const hasActiveIncompleteParticipant =
-          snapshot !== null && !snapshot.participant.completed;
-
-        if (hasActiveIncompleteParticipant) {
-          // Always preserve active enrolled participant session recovery regardless of link max-uses
-          setTeamMember(null);
-          if (urlRefToken) {
-            setSupervisedToken(urlRefToken);
-          }
-          setAppView('participant_session');
-          updateUrlHashSafely('#/participant-session');
-          void loadParticipantCasesFromSupabase();
-          return;
-        }
-
-        if (snapshot === null && (hasSupervisedFlag || urlRefToken)) {
-          if (urlRefToken) {
-            const validation = await researchStore.validateReferralToken(urlRefToken).catch(() => ({
-              isValid: false,
-              researcherCode: null,
-              linkLabel: null,
-              status: 'not_found' as const
-            }));
-            setSupervisedToken(urlRefToken);
-            setSupervisedHandoffToken(null);
-            setSupervisedValidation(validation);
-            if (validation.isValid) {
-              try {
-                sessionStorage.setItem(REFERRAL_SESSION_STORAGE_KEY, urlRefToken);
-                sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
-              } catch {
-                // Ignore storage errors
-              }
-              void loadParticipantCasesFromSupabase();
-            }
-          } else {
-            let storedRef: string | null = null;
-            let storedHandoff: string | null = null;
-            try {
-              storedRef = sessionStorage.getItem(REFERRAL_SESSION_STORAGE_KEY);
-              storedHandoff = sessionStorage.getItem(SUPERVISED_HANDOFF_STORAGE_KEY);
-            } catch {
-              storedRef = null;
-              storedHandoff = null;
-            }
-            setSupervisedToken(storedRef);
-            setSupervisedHandoffToken(storedRef ? null : storedHandoff);
-            void loadParticipantCasesFromSupabase();
-          }
-          setTeamMember(null);
-          setAppView('participant_session');
-          updateUrlHashSafely('#/participant-session');
-          return;
-        }
-
-        // Unsolicited or already-completed anonymous session: terminate cleanly before evaluating any ?ref link
-        await researchStore.resetLiveParticipantSession().catch(() => undefined);
-        try {
-          sessionStorage.removeItem(SUPERVISED_SESSION_STORAGE_KEY);
-          sessionStorage.removeItem(REFERRAL_SESSION_STORAGE_KEY);
-          sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
-        } catch {
-          // Ignore storage errors
-        }
-        setAuthSessionType('none');
+      // Always honor URL-only staff login routes (#/pi-login, #/researcher-login) even when
+      // a silent anonymous participant session already exists in the browser.
+      if (isStaffRouteIntent(requested)) {
+        const staffRoute = getStaffLoginRouteForIntent(requested);
         setTeamMember(null);
-        setSupervisedHandoffToken(null);
-
-        if (
-          urlRefToken &&
-          requested !== 'pi_login' &&
-          requested !== 'researcher_login' &&
-          requested !== 'pi_dashboard' &&
-          requested !== 'researcher_dashboard'
-        ) {
-          const validation = await researchStore.validateReferralToken(urlRefToken).catch(() => ({
-            isValid: false,
-            researcherCode: null,
-            linkLabel: null,
-            status: 'not_found' as const
-          }));
-          setSupervisedToken(urlRefToken);
-          setSupervisedHandoffToken(null);
-          setSupervisedValidation(validation);
-          if (validation.isValid) {
-            try {
-              sessionStorage.setItem(REFERRAL_SESSION_STORAGE_KEY, urlRefToken);
-              sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
-            } catch {
-              // Ignore storage errors
-            }
-            void loadParticipantCasesFromSupabase();
-          }
-          setAppView('participant_session');
-          updateUrlHashSafely('#/participant-session');
-          return;
-        }
-
-        setAppView('home');
-        updateUrlHashSafely('#/');
+        setAppView(staffRoute.view);
+        updateUrlHashSafely(staffRoute.hash);
         return;
       }
 
-      // sType === 'none' (Unauthenticated visitor):
-      // Support online doctor recruitment links (/?ref=<token>) strictly isolated to participant flow
-      const urlRefToken = getReferralTokenFromUrl();
-      setTeamMember(null);
-      if (requested === 'pi_login' || requested === 'pi_dashboard') {
-        setAppView('pi_login');
-        updateUrlHashSafely('#/pi-login');
-      } else if (
-        requested === 'researcher_login' ||
-        requested === 'researcher_dashboard' ||
-        requested === 'enrollment_prep'
-      ) {
-        setAppView('researcher_login');
-        updateUrlHashSafely('#/researcher-login');
-      } else if (urlRefToken) {
-        const validation = await researchStore.validateReferralToken(urlRefToken).catch(() => ({
-          isValid: false,
-          researcherCode: null,
-          linkLabel: null,
-          status: 'not_found' as const
-        }));
-        setSupervisedToken(urlRefToken);
-        setSupervisedHandoffToken(null);
-        setSupervisedValidation(validation);
-        if (validation.isValid) {
-          try {
-            sessionStorage.setItem(REFERRAL_SESSION_STORAGE_KEY, urlRefToken);
-            sessionStorage.removeItem(SUPERVISED_HANDOFF_STORAGE_KEY);
-          } catch {
-            // Ignore storage errors
-          }
-          void loadParticipantCasesFromSupabase();
+      const snapshot =
+        sType === 'anonymous_participant'
+          ? await researchStore.restoreLiveSession().catch(() => null)
+          : null;
+
+      const decision = resolveNonTeamRoute({
+        requested,
+        sessionType: sType,
+        hasParticipantSnapshot: snapshot !== null,
+        participantCompleted: Boolean(snapshot?.participant.completed),
+        hasUrlRefToken: Boolean(urlRefToken),
+        hasSupervisedFlag
+      });
+
+      if (decision.kind === 'staff_login') {
+        setTeamMember(null);
+        setAppView(decision.view);
+        updateUrlHashSafely(decision.hash);
+        return;
+      }
+
+      if (decision.kind === 'participant_resume_incomplete') {
+        setTeamMember(null);
+        setIsSupervisedSession(hasSupervisedFlag);
+        if (urlRefToken) {
+          setSupervisedToken(urlRefToken);
         }
         setAppView('participant_session');
-        updateUrlHashSafely('#/participant-session');
-      } else {
-        setAppView('home');
-        updateUrlHashSafely('#/');
+        updateUrlHashSafely(decision.hash);
+        void loadParticipantCasesFromSupabase();
+        return;
       }
+
+      if (decision.shouldResetSession) {
+        await researchStore.resetLiveParticipantSession().catch(() => undefined);
+        clearStoredAttribution();
+        setAuthSessionType('none');
+        setParticipantSessionNonce(n => n + 1);
+      } else if (decision.preserveStoredTokens) {
+        setIsSupervisedSession(hasSupervisedFlag);
+        if (!urlRefToken) {
+          setSupervisedToken(storedRef);
+          setSupervisedHandoffToken(storedRef ? null : storedHandoff);
+        }
+      } else {
+        setIsSupervisedSession(false);
+        if (!urlRefToken) {
+          setSupervisedToken(null);
+          setSupervisedHandoffToken(null);
+          setSupervisedValidation(null);
+        }
+      }
+
+      setTeamMember(null);
+      if (decision.shouldValidateUrlRef && urlRefToken) {
+        await validateAndEnterWithUrlRef(urlRefToken);
+      } else {
+        void loadParticipantCasesFromSupabase();
+      }
+      setAppView('participant_session');
+      updateUrlHashSafely(decision.hash);
     } finally {
       setAuthBootstrapped(true);
     }
@@ -399,13 +340,20 @@ export default function App() {
   };
 
   const navigateTo = (target: PortalNavbarView, hash: string) => {
-    // Prevent unauthorized client view transitions
-    if (authSessionType === 'anonymous_participant' && target !== 'participant_session') {
+    // Prevent unauthorized client view transitions to privileged dashboards
+    if (!canClientNavigateToView(authSessionType, target)) {
       return;
     }
     setAppView(target);
     updateUrlHashSafely(hash);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleReturnToStudyWelcome = () => {
+    setUnauthorizedNotice(null);
+    updateUrlHashSafely('#/');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    void routeWithVerifiedSession();
   };
 
   const handleAuthenticated = (member: ResearchTeamMember) => {
@@ -427,14 +375,20 @@ export default function App() {
   };
 
   const handleSignOutTeam = async () => {
+    const previousRole = teamMember?.role;
     try {
       await researchStore.signOutTeamMember();
     } finally {
       setTeamMember(null);
       setAuthSessionType('none');
       setUnauthorizedNotice(null);
-      setAppView('home');
-      updateUrlHashSafely('#/');
+      if (previousRole === 'pi') {
+        setAppView('pi_login');
+        updateUrlHashSafely('#/pi-login');
+      } else {
+        setAppView('researcher_login');
+        updateUrlHashSafely('#/researcher-login');
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -485,9 +439,11 @@ export default function App() {
     setTeamMember(null);
     setUnauthorizedNotice(null);
     setAuthSessionType('anonymous_participant');
+    setIsSupervisedSession(true);
     setSupervisedToken(referralToken);
     setSupervisedHandoffToken(handoffToken);
     setSupervisedValidation(validation);
+    setParticipantSessionNonce(n => n + 1);
 
     setAppView('participant_session');
     updateUrlHashSafely('#/participant-session');
@@ -506,13 +462,16 @@ export default function App() {
     }
     setTeamMember(null);
     setAuthSessionType('none');
+    setIsSupervisedSession(false);
     setSupervisedToken(null);
     setSupervisedHandoffToken(null);
     setSupervisedValidation(null);
     setParticipantCases([]);
-    setAppView('home');
+    setParticipantSessionNonce(n => n + 1);
+    setAppView('participant_session');
     updateUrlHashSafely('#/', true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    void loadParticipantCasesFromSupabase();
   };
 
   const handleParticipantSelfWithdrawn = () => {
@@ -525,6 +484,7 @@ export default function App() {
     }
     setTeamMember(null);
     setAuthSessionType('none');
+    setIsSupervisedSession(false);
     setSupervisedToken(null);
     setSupervisedHandoffToken(null);
     setSupervisedValidation(null);
@@ -537,6 +497,7 @@ export default function App() {
       <Navbar
         appView={appView}
         teamMember={teamMember}
+        isSupervisedSession={isSupervisedSession}
         onNavigateHome={() => {
           if (teamMember) {
             if (teamMember.role === 'pi') navigateTo('pi_dashboard', '#/pi-dashboard');
@@ -544,16 +505,8 @@ export default function App() {
               navigateTo('researcher_landing', '#/researcher');
             else navigateTo('researcher_dashboard', '#/researcher-dashboard');
           } else {
-            navigateTo('home', '#/');
+            handleReturnToStudyWelcome();
           }
-        }}
-        onSelectPiLogin={() => {
-          setUnauthorizedNotice(null);
-          navigateTo('pi_login', '#/pi-login');
-        }}
-        onSelectResearcherLogin={() => {
-          setUnauthorizedNotice(null);
-          navigateTo('researcher_login', '#/researcher-login');
         }}
         onSignOut={() => void handleSignOutTeam()}
       />
@@ -562,24 +515,12 @@ export default function App() {
         {!authBootstrapped ? (
           <div className="max-w-md mx-auto py-16 px-4 text-center">
             <div className="p-6 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-600 shadow-2xs">
-              Verifying Clinical AI Reasoning Lab Session...
+              Loading Clinical AI Reasoning Lab...
             </div>
           </div>
-        ) : appView === 'home' ? (
-          <PublicPortalHome
-            institutionName={settings.institutionName}
-            protocolNumber={settings.protocolNumber}
-            onSelectPiPortal={() => {
-              setUnauthorizedNotice(null);
-              navigateTo('pi_login', '#/pi-login');
-            }}
-            onSelectResearcherPortal={() => {
-              setUnauthorizedNotice(null);
-              navigateTo('researcher_login', '#/researcher-login');
-            }}
-          />
-        ) : appView === 'participant_session' ? (
+        ) : appView === 'participant_session' || appView === 'home' ? (
           <ParticipantFlow
+            key={`participant-flow-${participantSessionNonce}`}
             isDemoMode={false}
             settings={settings}
             cases={participantCases}
@@ -607,7 +548,7 @@ export default function App() {
                 sessionType={authSessionType}
                 unauthorizedAccountNotice={unauthorizedNotice}
                 onAuthenticated={handleAuthenticated}
-                onBackToHome={() => navigateTo('home', '#/')}
+                onBackToHome={handleReturnToStudyWelcome}
                 onSessionCleared={() => {
                   setAuthSessionType('none');
                   setUnauthorizedNotice(null);

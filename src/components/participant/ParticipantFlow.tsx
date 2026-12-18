@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Check, Lock, LogOut } from 'lucide-react';
+import { Check, LogOut } from 'lucide-react';
 import {
   Participant,
   QuestionnaireResponse,
@@ -20,12 +20,17 @@ import {
   shouldInvokeSelfWithdrawRpc
 } from '../../utils/selfWithdrawal';
 import { Stage1Welcome } from './Stage1Welcome';
-import { Stage2Eligibility } from './Stage2Eligibility';
-import { Stage2Consent } from './Stage2Consent';
-import { Stage4Questionnaire, RegistrationProfileDraft } from './Stage4Questionnaire';
-import { Stage6AiSimulation } from './Stage6AiSimulation';
-import { Stage7PostAiAssessment } from './Stage7PostAiAssessment';
-import { Stage8Debriefing } from './Stage8Debriefing';
+import { Stage2Eligibility, EligibilityDraft } from './Stage2Eligibility';
+import { Stage2Consent, ConsentDraft } from './Stage2Consent';
+import {
+  Stage4Questionnaire,
+  RegistrationProfileDraft,
+  PartialRegistrationProfileDraft,
+  QuestionnaireFormDraft
+} from './Stage4Questionnaire';
+import { Stage6AiSimulation, Stage6DraftState } from './Stage6AiSimulation';
+import { Stage7PostAiAssessment, Stage7DraftState } from './Stage7PostAiAssessment';
+import { Stage8Debriefing, Stage8CompletionChecklistItem } from './Stage8Debriefing';
 import { PrototypeDemoBar } from './PrototypeDemoBar';
 
 interface ParticipantFlowProps {
@@ -78,6 +83,22 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   const [consentConfirmed, setConsentConfirmed] = useState<boolean>(false);
   const [registrationConfirmed, setRegistrationConfirmed] = useState<boolean>(false);
   const [registrationDraft, setRegistrationDraft] = useState<RegistrationProfileDraft | null>(null);
+  const [eligibilityDraft, setEligibilityDraft] = useState<EligibilityDraft>({
+    isMedicalDoctor: false,
+    isClinicallyActive: false,
+    willAvoidExternalAi: false,
+    firstTimeParticipant: false
+  });
+  const [consentDraft, setConsentDraft] = useState<ConsentDraft>({
+    agreedTerms: false,
+    agreedAnonymous: false,
+    agreedSimulated: false
+  });
+  const [partialRegistrationDraft, setPartialRegistrationDraft] =
+    useState<PartialRegistrationProfileDraft | null>(null);
+  const [questionnaireDraft, setQuestionnaireDraft] = useState<QuestionnaireFormDraft | null>(null);
+  const [stage6Draft, setStage6Draft] = useState<Stage6DraftState | null>(null);
+  const [stage7Draft, setStage7Draft] = useState<Stage7DraftState | null>(null);
 
   const [currentParticipant, setCurrentParticipant] = useState<Participant | null>(null);
   const [restoredQuestionnaire, setRestoredQuestionnaire] = useState<QuestionnaireResponse | null>(null);
@@ -153,6 +174,21 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
       setConsentConfirmed(false);
       setRegistrationConfirmed(false);
       setRegistrationDraft(null);
+      setEligibilityDraft({
+        isMedicalDoctor: false,
+        isClinicallyActive: false,
+        willAvoidExternalAi: false,
+        firstTimeParticipant: false
+      });
+      setConsentDraft({
+        agreedTerms: false,
+        agreedAnonymous: false,
+        agreedSimulated: false
+      });
+      setPartialRegistrationDraft(null);
+      setQuestionnaireDraft(null);
+      setStage6Draft(null);
+      setStage7Draft(null);
       setCurrentParticipant(null);
       setRestoredQuestionnaire(null);
       setRestoredAiInteractions([]);
@@ -179,6 +215,17 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           setEligibilityConfirmed(true);
           setConsentConfirmed(true);
           setRegistrationConfirmed(true);
+          setEligibilityDraft({
+            isMedicalDoctor: true,
+            isClinicallyActive: true,
+            willAvoidExternalAi: true,
+            firstTimeParticipant: true
+          });
+          setConsentDraft({
+            agreedTerms: true,
+            agreedAnonymous: true,
+            agreedSimulated: true
+          });
           setRegistrationDraft({
             designation: p.designation,
             designationOther: p.designationOther || '',
@@ -308,30 +355,11 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     8: isStep8Done
   };
 
-  const canAccessStep = (targetStep: number): boolean => {
-    if (targetStep === 1 || targetStep === 2) return true;
-    if (targetStep === 3) return isStep2Done;
-    if (targetStep === 4) return isStep3Done;
-    if (targetStep === 5) return isStep4Done;
-    if (targetStep === 6) return isStep5Done;
-    if (targetStep === 7) return isStep6Done;
-    if (targetStep === 8) return isStep7Done;
-    return false;
-  };
+  // Free navigation: all 8 stages are accessible from the beginning while completion status
+  // and submission validation remain strictly truthful.
+  const canAccessStep = (targetStep: number): boolean => targetStep >= 1 && targetStep <= 8;
 
-  const maxAccessibleStage = !isStep2Done
-    ? 2
-    : !isStep3Done
-    ? 3
-    : !isStep4Done
-    ? 4
-    : !isStep5Done
-    ? 5
-    : !isStep6Done
-    ? 6
-    : !isStep7Done
-    ? 7
-    : 8;
+  const maxAccessibleStage = 8;
 
   const ensureDemoParticipant = (draftOverride?: RegistrationProfileDraft | null): Participant => {
     const activeDraft = draftOverride ?? registrationDraft;
@@ -511,12 +539,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
   const handleJumpToStage = (targetStage: number) => {
     if (selfWithdrawLockRef.current || hasSelfWithdrawn || isSelfWithdrawing) return;
-    if (!canAccessStep(targetStage)) {
-      setStageError(
-        `Stage ${targetStage} is currently locked. Please complete all preceding study stages sequentially first.`
-      );
-      return;
-    }
+    if (!canAccessStep(targetStage)) return;
     setStageError(null);
     setStage(targetStage);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -724,6 +747,13 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
       researchStore.saveQuestionnaire(savedDemoQ);
       setStage(6);
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (!currentParticipant && !consentConfirmed) {
+      setStageError(
+        'Please complete Informed Consent (Stage 3) before submitting the study questionnaire. Your answers have been preserved.'
+      );
       return;
     }
 
@@ -995,6 +1025,21 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     setConsentConfirmed(false);
     setRegistrationConfirmed(false);
     setRegistrationDraft(null);
+    setEligibilityDraft({
+      isMedicalDoctor: false,
+      isClinicallyActive: false,
+      willAvoidExternalAi: false,
+      firstTimeParticipant: false
+    });
+    setConsentDraft({
+      agreedTerms: false,
+      agreedAnonymous: false,
+      agreedSimulated: false
+    });
+    setPartialRegistrationDraft(null);
+    setQuestionnaireDraft(null);
+    setStage6Draft(null);
+    setStage7Draft(null);
     setCurrentParticipant(null);
     setRestoredQuestionnaire(null);
     setRestoredAiInteractions([]);
@@ -1081,6 +1126,21 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     setConsentConfirmed(false);
     setRegistrationConfirmed(false);
     setRegistrationDraft(null);
+    setEligibilityDraft({
+      isMedicalDoctor: false,
+      isClinicallyActive: false,
+      willAvoidExternalAi: false,
+      firstTimeParticipant: false
+    });
+    setConsentDraft({
+      agreedTerms: false,
+      agreedAnonymous: false,
+      agreedSimulated: false
+    });
+    setPartialRegistrationDraft(null);
+    setQuestionnaireDraft(null);
+    setStage6Draft(null);
+    setStage7Draft(null);
     setCurrentParticipant(null);
     setRestoredQuestionnaire(null);
     setRestoredAiInteractions([]);
@@ -1341,29 +1401,24 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             {stepLabels.map((label, idx) => {
               const stepNum = idx + 1;
               const isCurrent = stage === stepNum;
-              const isUnlocked = canAccessStep(stepNum);
               const isCompleted = Boolean(stepCompletedMap[stepNum]) && !isCurrent;
-              const isLocked = !isUnlocked;
 
               return (
                 <button
                   key={label}
                   type="button"
-                  disabled={isLocked}
                   title={
-                    isLocked
-                      ? `Complete earlier study steps to unlock Stage ${stepNum}: ${label}`
+                    isCompleted
+                      ? `Stage ${stepNum}: ${label} (completed)`
                       : `Stage ${stepNum}: ${label}`
                   }
                   onClick={() => handleJumpToStage(stepNum)}
-                  className={`flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors ${
+                  className={`flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
                     isCurrent
-                      ? 'text-teal-900 font-bold bg-teal-50 border-teal-300 shadow-2xs cursor-pointer'
+                      ? 'text-teal-900 font-bold bg-teal-50 border-teal-300 shadow-2xs'
                       : isCompleted
-                      ? 'text-emerald-800 font-semibold bg-emerald-50/60 border-emerald-200 hover:bg-emerald-50 cursor-pointer'
-                      : isLocked
-                      ? 'text-slate-400 bg-slate-50 border-slate-200/70 cursor-not-allowed opacity-70'
-                      : 'text-slate-700 font-medium bg-white border-slate-200 hover:text-slate-900 hover:bg-slate-50 cursor-pointer'
+                      ? 'text-emerald-800 font-semibold bg-emerald-50/60 border-emerald-200 hover:bg-emerald-50'
+                      : 'text-slate-700 font-medium bg-white border-slate-200 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   <div
@@ -1372,18 +1427,10 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                         ? 'bg-teal-600 text-white'
                         : isCompleted
                         ? 'bg-emerald-600 text-white'
-                        : isLocked
-                        ? 'bg-slate-200 text-slate-500'
                         : 'bg-slate-100 text-slate-700'
                     }`}
                   >
-                    {isCompleted ? (
-                      <Check className="w-3 h-3" />
-                    ) : isLocked ? (
-                      <Lock className="w-2.5 h-2.5" />
-                    ) : (
-                      stepNum
-                    )}
+                    {isCompleted ? <Check className="w-3 h-3" /> : stepNum}
                   </div>
                   <span className="hidden md:inline">{label}</span>
                 </button>
@@ -1475,6 +1522,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             }}
             isDemoMode={isDemoMode}
             initialConfirmed={eligibilityConfirmed || Boolean(currentParticipant)}
+            draft={eligibilityDraft}
+            onDraftChange={setEligibilityDraft}
           />
         )}
 
@@ -1487,6 +1536,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             protocolNumber={settings.protocolNumber}
             isDemoMode={isDemoMode}
             initialConsented={consentConfirmed || Boolean(currentParticipant)}
+            draft={consentDraft}
+            onDraftChange={setConsentDraft}
           />
         )}
 
@@ -1497,6 +1548,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             participant={currentParticipant}
             existingResponse={restoredQuestionnaire}
             registrationDraft={registrationDraft}
+            partialRegistrationDraft={partialRegistrationDraft}
+            onRegistrationDraftChange={setPartialRegistrationDraft}
             onConfirmRegistration={handleConfirmRegistration}
             onSubmit={handleQuestionnaireSubmit}
             onContinueNext={() => {
@@ -1518,14 +1571,18 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
 
         {stage === 5 && (
           <Stage4Questionnaire
-            key={`stage-5-questionnaire-${restoredQuestionnaire?.id || 'pending'}-${registrationConfirmed ? '1' : '0'}`}
+            key={`stage-5-questionnaire-${restoredQuestionnaire?.id || 'pending'}`}
             activeSection="questionnaire"
             participant={currentParticipant}
             existingResponse={restoredQuestionnaire}
             registrationDraft={registrationDraft}
+            partialRegistrationDraft={partialRegistrationDraft}
+            onRegistrationDraftChange={setPartialRegistrationDraft}
+            questionnaireDraft={questionnaireDraft}
+            onQuestionnaireDraftChange={setQuestionnaireDraft}
             onSubmit={handleQuestionnaireSubmit}
             onContinueNext={() => {
-              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn && isStep5Done) {
+              if (!selfWithdrawLockRef.current && !hasSelfWithdrawn) {
                 setStage(6);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }
@@ -1541,17 +1598,27 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           />
         )}
 
-        {stage === 6 && currentParticipant && isStep5Done && (
+        {stage === 6 && (
           <Stage6AiSimulation
-            key={`cdss-${currentParticipant.id}`}
+            key={`cdss-${currentParticipant?.id || 'preview'}`}
             cases={simCases}
             participant={currentParticipant}
             isDemoMode={isDemoMode}
+            isSubmissionEnabled={Boolean(currentParticipant && isStep5Done)}
+            submissionBlockedMessage={
+              !currentParticipant
+                ? 'You can browse all 5 CDSS cases and draft responses freely. To save and submit responses for the study, complete Consent (Stage 3), Registration (Stage 4), and Questionnaire (Stage 5) first.'
+                : !isStep5Done
+                ? 'You can browse all 5 CDSS cases and draft responses freely. Please submit the Study Questionnaire (Stage 5) before saving CDSS case submissions.'
+                : null
+            }
+            draftState={stage6Draft}
+            onDraftStateChange={setStage6Draft}
             initialRecords={restoredAiInteractions}
             initialFollowupEvents={restoredFollowupEvents}
             isTimerPaused={showSelfWithdrawConfirm || isSelfWithdrawing || hasSelfWithdrawn}
             onOpenCase={
-              isDemoMode
+              isDemoMode || !currentParticipant || !isStep5Done
                 ? undefined
                 : (caseId, displayedOptionOrder) => {
                     if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
@@ -1561,7 +1628,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onHeartbeatTimer={
-              isDemoMode
+              isDemoMode || !currentParticipant || !isStep5Done
                 ? undefined
                 : (caseId, deltaSeconds) => {
                     if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
@@ -1571,7 +1638,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onLogFollowup={
-              isDemoMode
+              isDemoMode || !currentParticipant || !isStep5Done
                 ? undefined
                 : async (caseId, suggestionId) => {
                     if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
@@ -1611,7 +1678,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onSubmitCase={async (input) => {
-              if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+              if (selfWithdrawLockRef.current || hasSelfWithdrawn || !currentParticipant || !isStep5Done) {
+                return;
+              }
               if (isDemoMode) {
                 const nowIso = new Date().toISOString();
                 const demoRec: AiInteractionRecord = {
@@ -1652,16 +1721,26 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           />
         )}
 
-        {stage === 7 && currentParticipant && isStep6Done && (
+        {stage === 7 && (
           <Stage7PostAiAssessment
-            key={`vignettes-${currentParticipant.id}`}
+            key={`vignettes-${currentParticipant?.id || 'preview'}`}
             cases={postAiCases}
             participant={currentParticipant}
             isDemoMode={isDemoMode}
+            isSubmissionEnabled={Boolean(currentParticipant && isStep6Done)}
+            submissionBlockedMessage={
+              !currentParticipant || !isStep5Done
+                ? 'You can browse all 6 clinical vignettes and draft responses freely. To save and submit responses for the study, complete Stages 3–6 first.'
+                : !isStep6Done
+                ? 'You can browse all 6 clinical vignettes and draft responses freely. Please complete and submit all 5 CDSS cases (Stage 6) before submitting clinical vignettes.'
+                : null
+            }
+            draftState={stage7Draft}
+            onDraftStateChange={setStage7Draft}
             initialAnswers={restoredVignetteAnswers}
             isTimerPaused={showSelfWithdrawConfirm || isSelfWithdrawing || hasSelfWithdrawn}
             onOpenCase={
-              isDemoMode
+              isDemoMode || !currentParticipant || !isStep6Done
                 ? undefined
                 : (caseId, displayedOptionOrder) => {
                     if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
@@ -1671,7 +1750,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onHeartbeatTimer={
-              isDemoMode
+              isDemoMode || !currentParticipant || !isStep6Done
                 ? undefined
                 : (caseId, deltaSeconds) => {
                     if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
@@ -1681,7 +1760,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
                   }
             }
             onSubmitCase={async (input) => {
-              if (selfWithdrawLockRef.current || hasSelfWithdrawn) return;
+              if (selfWithdrawLockRef.current || hasSelfWithdrawn || !currentParticipant || !isStep6Done) {
+                return;
+              }
               if (isDemoMode) {
                 const nowIso = new Date().toISOString();
                 const demoAns: VignetteAnswerRecord = {
@@ -1720,18 +1801,68 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           />
         )}
 
-        {stage === 8 && currentParticipant && isStep7Done && (
+        {stage === 8 && (
           <Stage8Debriefing
             participant={currentParticipant}
             institutionName={settings.institutionName}
+            isStudyComplete={Boolean(currentParticipant && isStep7Done)}
+            stageChecklist={
+              [
+                {
+                  stage: 1,
+                  label: 'Welcome',
+                  completed: isStep1Done,
+                  detail: 'Study overview'
+                },
+                {
+                  stage: 2,
+                  label: 'Eligibility Check',
+                  completed: isStep2Done,
+                  detail: isStep2Done ? 'Confirmed' : 'Pending confirmation'
+                },
+                {
+                  stage: 3,
+                  label: 'Informed Consent',
+                  completed: isStep3Done,
+                  detail: isStep3Done ? 'Consent recorded' : 'Explicit consent required'
+                },
+                {
+                  stage: 4,
+                  label: 'Registration Profile (Q1–Q5)',
+                  completed: isStep4Done,
+                  detail: isStep4Done ? 'Profile entered' : 'Pending required fields'
+                },
+                {
+                  stage: 5,
+                  label: 'Study Questionnaire (Q6–Q17)',
+                  completed: isStep5Done,
+                  detail: isStep5Done ? 'Submitted' : 'Not yet submitted'
+                },
+                {
+                  stage: 6,
+                  label: 'CDSS Simulation Cases',
+                  completed: isStep6Done,
+                  detail: `${restoredAiInteractions.length} / ${simCases.length || 5} submitted`
+                },
+                {
+                  stage: 7,
+                  label: 'Unaided Clinical Vignettes',
+                  completed: isStep7Done,
+                  detail: `${restoredVignetteAnswers.length} / ${postAiCases.length || 6} submitted`
+                }
+              ] as Stage8CompletionChecklistItem[]
+            }
+            onJumpToStage={handleJumpToStage}
             cdssCompletedCount={Math.max(
               restoredAiInteractions.length,
-              currentParticipant.cdssCompletedAt || currentParticipant.completed ? simCases.length : 0
+              currentParticipant?.cdssCompletedAt || currentParticipant?.completed
+                ? simCases.length
+                : 0
             )}
             cdssTotalCount={simCases.length || 5}
             vignettesCompletedCount={Math.max(
               restoredVignetteAnswers.length,
-              currentParticipant.vignettesCompletedAt || currentParticipant.completed
+              currentParticipant?.vignettesCompletedAt || currentParticipant?.completed
                 ? postAiCases.length
                 : 0
             )}

@@ -15,18 +15,16 @@ export type PortalNavbarView =
 interface NavbarProps {
   appView: PortalNavbarView;
   teamMember?: ResearchTeamMember | null;
+  isSupervisedSession?: boolean;
   onNavigateHome: () => void;
-  onSelectPiLogin: () => void;
-  onSelectResearcherLogin: () => void;
   onSignOut: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   appView,
   teamMember = null,
+  isSupervisedSession = false,
   onNavigateHome,
-  onSelectPiLogin,
-  onSelectResearcherLogin,
   onSignOut
 }) => {
   const isParticipantSession = appView === 'participant_session';
@@ -37,7 +35,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     appView === 'enrollment_prep';
 
   const subtitle = isParticipantSession
-    ? 'Supervised Participant Study Session'
+    ? isSupervisedSession
+      ? 'Supervised Participant Study Session'
+      : 'Clinical Reasoning & AI Simulation Study'
     : appView === 'pi_dashboard'
     ? 'Principal Investigator Portal'
     : isAuthenticatedTeamView && teamMember?.role === 'assessor'
@@ -92,7 +92,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
 
-          {/* Zone 2 & 3: Strict Portal-Scoped Actions */}
+          {/* Zone 2 & 3: Strict Portal-Scoped Actions (PI & Research Team login is URL-only) */}
           {isParticipantSession ? (
             <div className="text-xs font-mono font-semibold text-teal-700 shrink-0">
               PARTICIPANT SESSION ACTIVE
@@ -110,32 +110,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Sign Out
               </button>
             </div>
-          ) : (
-            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={onSelectResearcherLogin}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
-                  appView === 'researcher_login'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                Research Team
-              </button>
-              <button
-                type="button"
-                onClick={onSelectPiLogin}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                  appView === 'pi_login'
-                    ? 'bg-teal-700 text-white'
-                    : 'bg-teal-600 hover:bg-teal-700 text-white shadow-2xs'
-                }`}
-              >
-                Principal Investigator
-              </button>
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
     </header>

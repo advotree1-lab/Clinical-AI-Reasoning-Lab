@@ -11,9 +11,19 @@ import {
 import { Participant } from '../../types';
 import { BrandMark } from '../common/BrandLogo';
 
+export interface Stage8CompletionChecklistItem {
+  stage: number;
+  label: string;
+  completed: boolean;
+  detail: string;
+}
+
 interface Stage8DebriefingProps {
-  participant: Participant;
+  participant: Participant | null;
   institutionName?: string;
+  isStudyComplete?: boolean;
+  stageChecklist?: Stage8CompletionChecklistItem[];
+  onJumpToStage?: (stage: number) => void;
   cdssCompletedCount?: number;
   cdssTotalCount?: number;
   vignettesCompletedCount?: number;
@@ -26,6 +36,9 @@ interface Stage8DebriefingProps {
 export const Stage8Debriefing: React.FC<Stage8DebriefingProps> = ({
   participant,
   institutionName = 'Ayaan Medical College',
+  isStudyComplete = true,
+  stageChecklist = [],
+  onJumpToStage,
   cdssCompletedCount = 5,
   cdssTotalCount = 5,
   vignettesCompletedCount = 6,
@@ -34,6 +47,100 @@ export const Stage8Debriefing: React.FC<Stage8DebriefingProps> = ({
   onCompleteReturnToLogin,
   protocolNumber
 }) => {
+  if (!isStudyComplete || !participant) {
+    return (
+      <div className="max-w-4xl mx-auto py-8 sm:py-12 px-4 sm:px-6">
+        <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
+          <div className="bg-slate-900 text-white px-6 sm:px-10 py-7 border-b border-slate-800">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-teal-300 uppercase tracking-wider mb-1">
+                  <span>STAGE 08 / 08</span>
+                  <span aria-hidden="true">·</span>
+                  <span>PROTOCOL {protocolNumber}</span>
+                </div>
+                <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                  Study Completion Status &amp; Debriefing
+                </h2>
+                <p className="text-xs text-slate-300 mt-1">
+                  Clinical AI Reasoning Lab · {institutionName}
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-950/60 border border-amber-700/70 text-xs font-mono text-amber-200 shrink-0 self-start sm:self-center">
+                <span className="font-semibold">INCOMPLETE</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-6 sm:p-10 space-y-6">
+            <div className="p-4 sm:p-5 rounded-lg bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 leading-relaxed space-y-1">
+              <strong className="block font-bold text-amber-900">
+                Study Not Yet Complete
+              </strong>
+              <p>
+                You can freely browse all eight stages, but your session has not been submitted as complete. The full academic debriefing and session completion summary become available once all required stages and case submissions are recorded.
+              </p>
+            </div>
+
+            {stageChecklist.length > 0 && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600">
+                  Current Stage Progress
+                </h3>
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                  {stageChecklist.map(item => (
+                    <div
+                      key={item.stage}
+                      className="flex items-center justify-between gap-3 px-4 py-3 bg-white text-xs sm:text-sm"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-6 h-6 rounded flex items-center justify-center text-[11px] font-mono font-bold shrink-0 ${
+                            item.completed
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {item.stage}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {item.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {item.detail}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-[11px] font-mono font-semibold ${
+                            item.completed ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {item.completed ? 'Completed' : 'Pending'}
+                        </span>
+                        {onJumpToStage && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToStage(item.stage)}
+                            className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded transition-colors cursor-pointer"
+                          >
+                            Open
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const displayDesignation =
     participant.designation === 'Other' && participant.designationOther
       ? participant.designationOther

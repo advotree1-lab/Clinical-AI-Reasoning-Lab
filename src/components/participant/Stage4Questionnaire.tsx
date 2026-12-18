@@ -30,11 +30,43 @@ export interface RegistrationProfileDraft {
   formalGenAiTraining: boolean;
 }
 
+export interface PartialRegistrationProfileDraft {
+  designation: ParticipantDesignation | '';
+  designationOther: string;
+  specialty: ClinicalSpecialty | '';
+  specialtyOther: string;
+  yearsSinceMbbsBracket: YearsSinceMbbsBracket | '';
+  hospitalType: InstitutionType | '';
+  hospitalTypeOther: string;
+  formalGenAiTraining: boolean | null;
+}
+
+export interface QuestionnaireFormDraft {
+  usedGenAiLast3Months: boolean;
+  firstUseDuration: GenAiFirstUseDuration;
+  usageFrequency: GenAiUsageFrequency;
+  dailyTimeSpent: GenAiDailyDuration;
+  toolsUsed: string[];
+  medicalSpecificToolName: string;
+  otherToolName: string;
+  accessMethod: GenAiAccessMethod;
+  enteredPatientInfo: PatientInfoEntryFrequency;
+  taskFrequency: GenAiTaskMatrix;
+  reasoningConsultationStage: ClinicalReasoningConsultationStage;
+  last10CasesConsultedCount: number;
+  verificationFrequency: GenAiTaskFrequency;
+  institutionalPolicy: InstitutionalPolicyStatus;
+}
+
 interface Stage4QuestionnaireProps {
   participant?: Participant | null;
   existingResponse?: QuestionnaireResponse | null;
   activeSection?: 'registration' | 'questionnaire';
   registrationDraft?: RegistrationProfileDraft | null;
+  partialRegistrationDraft?: PartialRegistrationProfileDraft | null;
+  onRegistrationDraftChange?: (draft: PartialRegistrationProfileDraft) => void;
+  questionnaireDraft?: QuestionnaireFormDraft | null;
+  onQuestionnaireDraftChange?: (draft: QuestionnaireFormDraft) => void;
   onConfirmRegistration?: (draft: RegistrationProfileDraft) => void;
   onSubmit: (response: QuestionnaireResponse, updatedParticipant?: Participant) => void | Promise<void>;
   onContinueNext?: () => void;
@@ -103,6 +135,10 @@ export const Stage4Questionnaire: React.FC<Stage4QuestionnaireProps> = ({
   existingResponse = null,
   activeSection = 'questionnaire',
   registrationDraft = null,
+  partialRegistrationDraft = null,
+  onRegistrationDraftChange,
+  questionnaireDraft = null,
+  onQuestionnaireDraftChange,
   onConfirmRegistration,
   onSubmit,
   onContinueNext,
@@ -118,86 +154,192 @@ export const Stage4Questionnaire: React.FC<Stage4QuestionnaireProps> = ({
 
   // SECTION I: RESPONDENT PROFILE (Q1 - Q5)
   const [designation, setDesignation] = useState<ParticipantDesignation | ''>(
-    registrationDraft?.designation ?? existingResponse?.designation ?? participant?.designation ?? ''
+    partialRegistrationDraft?.designation ??
+      registrationDraft?.designation ??
+      existingResponse?.designation ??
+      participant?.designation ??
+      ''
   );
   const [designationOther, setDesignationOther] = useState(
-    registrationDraft?.designationOther ?? existingResponse?.designationOther ?? participant?.designationOther ?? ''
+    partialRegistrationDraft?.designationOther ??
+      registrationDraft?.designationOther ??
+      existingResponse?.designationOther ??
+      participant?.designationOther ??
+      ''
   );
   const [specialty, setSpecialty] = useState<ClinicalSpecialty | ''>(
-    registrationDraft?.specialty ?? existingResponse?.specialty ?? participant?.specialty ?? ''
+    partialRegistrationDraft?.specialty ??
+      registrationDraft?.specialty ??
+      existingResponse?.specialty ??
+      participant?.specialty ??
+      ''
   );
   const [specialtyOther, setSpecialtyOther] = useState(
-    registrationDraft?.specialtyOther ?? existingResponse?.specialtyOther ?? participant?.specialtyOther ?? ''
+    partialRegistrationDraft?.specialtyOther ??
+      registrationDraft?.specialtyOther ??
+      existingResponse?.specialtyOther ??
+      participant?.specialtyOther ??
+      ''
   );
   const [yearsSinceMbbsBracket, setYearsSinceMbbsBracket] = useState<YearsSinceMbbsBracket | ''>(
-    registrationDraft?.yearsSinceMbbsBracket ?? existingResponse?.yearsSinceMbbsBracket ?? participant?.yearsSinceMbbsBracket ?? ''
+    partialRegistrationDraft?.yearsSinceMbbsBracket ??
+      registrationDraft?.yearsSinceMbbsBracket ??
+      existingResponse?.yearsSinceMbbsBracket ??
+      participant?.yearsSinceMbbsBracket ??
+      ''
   );
   const [hospitalType, setHospitalType] = useState<InstitutionType | ''>(
-    registrationDraft?.hospitalType ?? existingResponse?.hospitalType ?? participant?.institutionType ?? ''
+    partialRegistrationDraft?.hospitalType ??
+      registrationDraft?.hospitalType ??
+      existingResponse?.hospitalType ??
+      participant?.institutionType ??
+      ''
   );
   const [hospitalTypeOther, setHospitalTypeOther] = useState(
-    registrationDraft?.hospitalTypeOther ?? existingResponse?.hospitalTypeOther ?? participant?.institutionOther ?? ''
+    partialRegistrationDraft?.hospitalTypeOther ??
+      registrationDraft?.hospitalTypeOther ??
+      existingResponse?.hospitalTypeOther ??
+      participant?.institutionOther ??
+      ''
   );
   const [formalGenAiTraining, setFormalGenAiTraining] = useState<boolean | null>(
-    registrationDraft?.formalGenAiTraining ?? existingResponse?.formalGenAiTraining ?? participant?.formalGenAiTraining ?? null
+    partialRegistrationDraft?.formalGenAiTraining ??
+      registrationDraft?.formalGenAiTraining ??
+      existingResponse?.formalGenAiTraining ??
+      participant?.formalGenAiTraining ??
+      null
   );
 
   // SECTION II: GENAI EXPOSURE & COGNITIVE OFFLOADING (Q6 - Q17)
   const [usedGenAiLast3Months, setUsedGenAiLast3Months] = useState<boolean>(
-    existingResponse ? existingResponse.usedGenAiLast3Months : true
+    questionnaireDraft?.usedGenAiLast3Months ??
+      (existingResponse ? existingResponse.usedGenAiLast3Months : true)
   );
   const [firstUseDuration, setFirstUseDuration] = useState<GenAiFirstUseDuration>(
-    existingResponse?.firstUseDuration ?? '6–12 months'
+    questionnaireDraft?.firstUseDuration ?? existingResponse?.firstUseDuration ?? '6–12 months'
   );
   const [usageFrequency, setUsageFrequency] = useState<GenAiUsageFrequency>(
-    existingResponse?.usageFrequency ?? '3–5 days per week'
+    questionnaireDraft?.usageFrequency ?? existingResponse?.usageFrequency ?? '3–5 days per week'
   );
   const [dailyTimeSpent, setDailyTimeSpent] = useState<GenAiDailyDuration>(
-    existingResponse?.dailyTimeSpent ?? '10–30 minutes'
+    questionnaireDraft?.dailyTimeSpent ?? existingResponse?.dailyTimeSpent ?? '10–30 minutes'
   );
   const [toolsUsed, setToolsUsed] = useState<string[]>(
-    existingResponse?.toolsUsed ?? ['ChatGPT', 'Google Gemini']
+    questionnaireDraft?.toolsUsed ?? existingResponse?.toolsUsed ?? ['ChatGPT', 'Google Gemini']
   );
   const [medicalSpecificToolName, setMedicalSpecificToolName] = useState(
-    existingResponse?.medicalSpecificToolName ?? ''
+    questionnaireDraft?.medicalSpecificToolName ?? existingResponse?.medicalSpecificToolName ?? ''
   );
-  const [otherToolName, setOtherToolName] = useState(existingResponse?.otherToolName ?? '');
+  const [otherToolName, setOtherToolName] = useState(
+    questionnaireDraft?.otherToolName ?? existingResponse?.otherToolName ?? ''
+  );
   const [accessMethod, setAccessMethod] = useState<GenAiAccessMethod>(
-    existingResponse?.accessMethod ?? 'Free public version'
+    questionnaireDraft?.accessMethod ?? existingResponse?.accessMethod ?? 'Free public version'
   );
   const [enteredPatientInfo, setEnteredPatientInfo] = useState<PatientInfoEntryFrequency>(
-    existingResponse?.enteredPatientInfo ?? 'Never'
+    questionnaireDraft?.enteredPatientInfo ?? existingResponse?.enteredPatientInfo ?? 'Never'
   );
   const [taskFrequency, setTaskFrequency] = useState<GenAiTaskMatrix>(
-    existingResponse?.taskFrequency ?? {
-      differentialDiagnoses: 'Sometimes',
-      interpretingInvestigations: 'Sometimes',
-      choosingInvestigations: 'Rarely',
-      identifyingManagement: 'Sometimes',
-      drugDosesAndInteractions: 'Often',
-      summarisingLiterature: 'Often',
-      clinicalDocumentation: 'Rarely',
-      patientCommunication: 'Never'
-    }
+    questionnaireDraft?.taskFrequency ??
+      existingResponse?.taskFrequency ?? {
+        differentialDiagnoses: 'Sometimes',
+        interpretingInvestigations: 'Sometimes',
+        choosingInvestigations: 'Rarely',
+        identifyingManagement: 'Sometimes',
+        drugDosesAndInteractions: 'Often',
+        summarisingLiterature: 'Often',
+        clinicalDocumentation: 'Rarely',
+        patientCommunication: 'Never'
+      }
   );
   const [reasoningConsultationStage, setReasoningConsultationStage] =
     useState<ClinicalReasoningConsultationStage>(
-      existingResponse?.reasoningConsultationStage ??
+      questionnaireDraft?.reasoningConsultationStage ??
+        existingResponse?.reasoningConsultationStage ??
         'After my initial assessment, to cross-check my thinking'
     );
   const [last10CasesConsultedCount, setLast10CasesConsultedCount] = useState<number>(
-    existingResponse?.last10CasesConsultedCount ?? 3
+    questionnaireDraft?.last10CasesConsultedCount ??
+      existingResponse?.last10CasesConsultedCount ??
+      3
   );
   const [verificationFrequency, setVerificationFrequency] = useState<GenAiTaskFrequency>(
-    existingResponse?.verificationFrequency ?? 'Often'
+    questionnaireDraft?.verificationFrequency ?? existingResponse?.verificationFrequency ?? 'Often'
   );
   const [institutionalPolicy, setInstitutionalPolicy] = useState<InstitutionalPolicyStatus>(
-    existingResponse?.institutionalPolicy ?? 'Not sure'
+    questionnaireDraft?.institutionalPolicy ?? existingResponse?.institutionalPolicy ?? 'Not sure'
   );
+
+  const onRegDraftChangeRef = React.useRef(onRegistrationDraftChange);
+  onRegDraftChangeRef.current = onRegistrationDraftChange;
+  const onQDraftChangeRef = React.useRef(onQuestionnaireDraftChange);
+  onQDraftChangeRef.current = onQuestionnaireDraftChange;
 
   React.useEffect(() => {
     setLocalError(null);
   }, [activeSection]);
+
+  React.useEffect(() => {
+    if (isLockedInLive || activeSection !== 'registration') return;
+    onRegDraftChangeRef.current?.({
+      designation,
+      designationOther,
+      specialty,
+      specialtyOther,
+      yearsSinceMbbsBracket,
+      hospitalType,
+      hospitalTypeOther,
+      formalGenAiTraining
+    });
+  }, [
+    activeSection,
+    isLockedInLive,
+    designation,
+    designationOther,
+    specialty,
+    specialtyOther,
+    yearsSinceMbbsBracket,
+    hospitalType,
+    hospitalTypeOther,
+    formalGenAiTraining
+  ]);
+
+  React.useEffect(() => {
+    if (isLockedInLive || activeSection !== 'questionnaire') return;
+    onQDraftChangeRef.current?.({
+      usedGenAiLast3Months,
+      firstUseDuration,
+      usageFrequency,
+      dailyTimeSpent,
+      toolsUsed,
+      medicalSpecificToolName,
+      otherToolName,
+      accessMethod,
+      enteredPatientInfo,
+      taskFrequency,
+      reasoningConsultationStage,
+      last10CasesConsultedCount,
+      verificationFrequency,
+      institutionalPolicy
+    });
+  }, [
+    activeSection,
+    isLockedInLive,
+    usedGenAiLast3Months,
+    firstUseDuration,
+    usageFrequency,
+    dailyTimeSpent,
+    toolsUsed,
+    medicalSpecificToolName,
+    otherToolName,
+    accessMethod,
+    enteredPatientInfo,
+    taskFrequency,
+    reasoningConsultationStage,
+    last10CasesConsultedCount,
+    verificationFrequency,
+    institutionalPolicy
+  ]);
 
   const toggleTool = (tool: string) => {
     if (toolsUsed.includes(tool)) {
@@ -260,7 +402,17 @@ export const Stage4Questionnaire: React.FC<Stage4QuestionnaireProps> = ({
     registrationDraft?.formalGenAiTraining ?? (formalGenAiTraining ?? false);
 
   const hasSavedRegistrationProfile = Boolean(
-    registrationDraft || existingResponse || participant || (designation && specialty && yearsSinceMbbsBracket && hospitalType && formalGenAiTraining !== null)
+    registrationDraft ||
+      existingResponse ||
+      participant ||
+      (designation &&
+        (designation !== 'Other' || designationOther.trim()) &&
+        specialty &&
+        (specialty !== 'Other' || specialtyOther.trim()) &&
+        yearsSinceMbbsBracket &&
+        hospitalType &&
+        (hospitalType !== 'Other' || hospitalTypeOther.trim()) &&
+        formalGenAiTraining !== null)
   );
 
   const handleSubmit = (e: React.FormEvent) => {

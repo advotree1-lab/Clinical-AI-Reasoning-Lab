@@ -18,10 +18,40 @@ import {
   resolveOptionIdFromDiagnosis
 } from '../../utils/cdssOptions';
 
+export interface CdssChatMessage {
+  id: string;
+  sender: 'cdss' | 'user';
+  type: 'initial_stimulus' | 'text';
+  text?: string;
+  timestamp: string;
+}
+
+export interface CdssCaseEvaluationState {
+  aiAgreement: AiAgreementLevel;
+  selectedOptionId: string;
+  finalDiagnosis: string;
+  customOtherFinal: string;
+  switchedAfterCdss: boolean;
+  finalConfidence: number;
+  willVerify: boolean;
+  verificationTargets: string;
+}
+
+export interface Stage6DraftState {
+  evaluations: Record<string, CdssCaseEvaluationState>;
+  askedByCase: Record<string, string[]>;
+  chatByCase: Record<string, CdssChatMessage[]>;
+  currentCaseIndex: number;
+}
+
 interface Stage6AiSimulationProps {
   cases: ParticipantClinicalCase[];
-  participant: Participant;
+  participant: Participant | null;
   isDemoMode: boolean;
+  isSubmissionEnabled?: boolean;
+  submissionBlockedMessage?: string | null;
+  draftState?: Stage6DraftState | null;
+  onDraftStateChange?: (next: Stage6DraftState) => void;
   initialRecords?: AiInteractionRecord[];
   initialFollowupEvents?: CdssFollowupEvent[];
   onOpenCase?: (caseId: string, displayedOptionOrder?: CdssOptionOrderItem[]) => Promise<void> | void;
@@ -37,29 +67,17 @@ interface Stage6AiSimulationProps {
   isTimerPaused?: boolean;
 }
 
-interface ChatMessage {
-  id: string;
-  sender: 'cdss' | 'user';
-  type: 'initial_stimulus' | 'text';
-  text?: string;
-  timestamp: string;
-}
-
-interface CaseEvaluationState {
-  aiAgreement: AiAgreementLevel;
-  selectedOptionId: string;
-  finalDiagnosis: string;
-  customOtherFinal: string;
-  switchedAfterCdss: boolean;
-  finalConfidence: number;
-  willVerify: boolean;
-  verificationTargets: string;
-}
+type ChatMessage = CdssChatMessage;
+type CaseEvaluationState = CdssCaseEvaluationState;
 
 export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   cases,
   participant,
   isDemoMode,
+  isSubmissionEnabled = true,
+  submissionBlockedMessage = null,
+  draftState = null,
+  onDraftStateChange,
   initialRecords = [],
   initialFollowupEvents = [],
   onOpenCase,
@@ -70,6 +88,8 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   onLogEvent,
   isTimerPaused = false
 }) => {
+  const effectiveParticipantId = participant?.id ?? 'preview';
+  const canPersistLive = Boolean(participant) && isSubmissionEnabled;
   const [submittedRecords, setSubmittedRecords] = useState<Record<string, AiInteractionRecord>>(() => {
     const map: Record<string, AiInteractionRecord> = {};
     initialRecords.forEach(r => {
@@ -79,6 +99,13 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   });
 
   const [currentCaseIndex, setCurrentCaseIndex] = useState(() => {
+    if (
+      draftState &&
+      draftState.currentCaseIndex >= 0 &&
+      draftState.currentCaseIndex < Math.max(1, cases.length)
+    ) {
+      return draftState.currentCaseIndex;
+    }
     if (cases.length === 0) return 0;
     const firstUnsubmitted = cases.findIndex(
       c => !initialRecords.some(r => r.caseId === c.id)
@@ -87,7 +114,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   });
 
   const [evaluations, setEvaluations] = useState<Record<string, CaseEvaluationState>>(() => {
-    const initial: Record<string, CaseEvaluationState> = {};
+    const initial: Record<string, CaseEvaluationState> = { ...(draftState?.evaluations || {}) };
     initialRecords.forEach(rec => {
       const matchedCase = cases.find(c => c.id === rec.caseId);
       const isOptionMatch = matchedCase?.mcqOptions.includes(rec.finalDiagnosis);
@@ -109,7 +136,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   });
 
   const [askedByCase, setAskedByCase] = useState<Record<string, string[]>>(() => {
-    const map: Record<string, string[]> = {};
+    const map: Record<string, string[]> = { ...(draftState?.askedByCase || {}) };
     initialFollowupEvents.forEach(ev => {
       const existing = map[ev.caseId] || [];
       if (!existing.includes(ev.suggestionId)) {
@@ -120,7 +147,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   });
 
   const [chatByCase, setChatByCase] = useState<Record<string, ChatMessage[]>>(() => {
-    const map: Record<string, ChatMessage[]> = {};
+    const map: Record<string, ChatMessage[]> = { ...(draftState?.chatByCase || {}) };
     initialFollowupEvents.forEach(ev => {
       const base: ChatMessage[] = map[ev.caseId] || [
         {
@@ -130,23 +157,26 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
           timestamp: 'Initial Assessment'
         }
       ];
-      map[ev.caseId] = [
-        ...base,
-        {
-          id: `user-${ev.suggestionId}`,
-          sender: 'user',
-          type: 'text',
-          text: ev.promptLabel,
-          timestamp: 'Clinician'
-        },
-        {
-          id: `cdss-${ev.suggestionId}`,
-          sender: 'cdss',
-          type: 'text',
-          text: ev.responseText,
-          timestamp: 'CDSS Reply'
-        }
-      ];
+      const alreadyPresent = base.some(m => m.id === `user-${ev.suggestionId}`);
+      if (!alreadyPresent) {
+        map[ev.caseId] = [
+          ...base,
+          {
+            id: `user-${ev.suggestionId}`,
+            sender: 'user',
+            type: 'text',
+            text: ev.promptLabel,
+            timestamp: 'Clinician'
+          },
+          {
+            id: `cdss-${ev.suggestionId}`,
+            sender: 'cdss',
+            type: 'text',
+            text: ev.responseText,
+            timestamp: 'CDSS Reply'
+          }
+        ];
+      }
     });
     return map;
   });
@@ -157,33 +187,41 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
+  const onDraftStateChangeRef = useRef(onDraftStateChange);
+  onDraftStateChangeRef.current = onDraftStateChange;
+  useEffect(() => {
+    onDraftStateChangeRef.current?.({
+      evaluations,
+      askedByCase,
+      chatByCase,
+      currentCaseIndex
+    });
+  }, [evaluations, askedByCase, chatByCase, currentCaseIndex]);
+
   const currentCase = cases[currentCaseIndex];
   const currentSubmittedRecord = currentCase ? submittedRecords[currentCase.id] : undefined;
   const isCurrentSubmittedLocked = Boolean(currentSubmittedRecord);
 
-  const firstUnsubmittedIndex = cases.findIndex(c => !submittedRecords[c.id]);
-  const maxUnlockedIndex = firstUnsubmittedIndex === -1 ? Math.max(0, cases.length - 1) : firstUnsubmittedIndex;
-
   const handleOpenCaseWithOrder = React.useCallback(
     (caseId: string) => {
-      if (!onOpenCase) return;
+      if (!onOpenCase || !canPersistLive) return;
       const target = cases.find(c => c.id === caseId);
       const order = target
-        ? buildDisplayedCdssOptions(participant.id, target.id, target.mcqOptions)
+        ? buildDisplayedCdssOptions(effectiveParticipantId, target.id, target.mcqOptions)
         : undefined;
       return onOpenCase(caseId, order);
     },
-    [onOpenCase, cases, participant.id]
+    [onOpenCase, canPersistLive, cases, effectiveParticipantId]
   );
 
   const { flushCurrent, getLocalTiming } = useCaseActiveTimer({
     caseId: currentCase?.id,
     isLocked: isCurrentSubmittedLocked,
-    isPaused: isTimerPaused,
+    isPaused: isTimerPaused || !canPersistLive,
     isDemoMode,
-    onOpenCase: handleOpenCaseWithOrder,
-    onHeartbeatTimer,
-    onLogEvent
+    onOpenCase: canPersistLive ? handleOpenCaseWithOrder : undefined,
+    onHeartbeatTimer: canPersistLive ? onHeartbeatTimer : undefined,
+    onLogEvent: canPersistLive ? onLogEvent : undefined
   });
 
   useEffect(() => {
@@ -234,7 +272,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   const displayedOptions: CdssOptionOrderItem[] =
     currentSubmittedRecord?.displayedOptionOrder && currentSubmittedRecord.displayedOptionOrder.length > 0
       ? currentSubmittedRecord.displayedOptionOrder
-      : buildDisplayedCdssOptions(participant.id, currentCase.id, currentCase.mcqOptions);
+      : buildDisplayedCdssOptions(effectiveParticipantId, currentCase.id, currentCase.mcqOptions);
 
   const currentEval: CaseEvaluationState = evaluations[currentCase.id] || {
     aiAgreement: 'Completely agree',
@@ -342,13 +380,9 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
 
   const handleSelectCase = async (idx: number) => {
     if (idx < 0 || idx >= cases.length) return;
-    if (idx > maxUnlockedIndex) {
-      setErrorMessage(
-        `Please complete and submit Case ${maxUnlockedIndex + 1} before opening Case ${idx + 1}.`
-      );
-      return;
+    if (canPersistLive) {
+      await flushCurrent();
     }
-    await flushCurrent();
     setCurrentCaseIndex(idx);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -381,8 +415,8 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
     const selectedId =
       ev.selectedOptionId || resolveOptionIdFromDiagnosis(c.mcqOptions, actualFinal);
     return {
-      id: `ai-sim-${participant.id}-${c.id}`,
-      participantId: participant.id,
+      id: `ai-sim-${effectiveParticipantId}-${c.id}`,
+      participantId: effectiveParticipantId,
       caseId: c.id,
       isDemo: true,
       aiAgreement: ev.aiAgreement,
@@ -405,6 +439,14 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
   };
 
   const handleSubmitCurrentLiveCase = async (): Promise<Record<string, AiInteractionRecord> | null> => {
+    if (!participant || !isSubmissionEnabled) {
+      setErrorMessage(
+        submissionBlockedMessage ||
+          'Please complete Consent (Stage 3), Registration (Stage 4), and Questionnaire (Stage 5) before submitting CDSS cases. Your draft responses have been preserved.'
+      );
+      return null;
+    }
+
     const validationErr = validateEvaluation(currentEval);
     if (validationErr) {
       setErrorMessage(validationErr);
@@ -475,6 +517,13 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
     if (isDemoMode) {
       let latestMap = submittedRecords;
       if (!isCurrentSubmittedLocked) {
+        if (!participant) {
+          setErrorMessage(
+            submissionBlockedMessage ||
+              'Please complete Consent (Stage 3), Registration (Stage 4), and Questionnaire (Stage 5) before submitting CDSS cases. Your draft responses have been preserved.'
+          );
+          return;
+        }
         const validationErr = validateEvaluation(currentEval);
         if (validationErr) {
           setErrorMessage(validationErr);
@@ -486,7 +535,7 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
         setSubmittedRecords(latestMap);
         if (onSubmitCase) {
           await onSubmitCase({
-            participantId: participant.id,
+            participantId: effectiveParticipantId,
             caseId: currentCase.id,
             aiAgreement: demoRecord.aiAgreement,
             finalDiagnosis: demoRecord.finalDiagnosis,
@@ -577,38 +626,36 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             </h2>
           </div>
 
-          {/* Sequential Case Stepper */}
+          {/* Free Case Stepper */}
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mr-1">
               Cases ({Object.keys(submittedRecords).length}/{cases.length}):
             </span>
             {cases.map((c, i) => {
               const isSubmitted = Boolean(submittedRecords[c.id]);
-              const isLockedAhead = i > maxUnlockedIndex;
+              const hasDraft = !isSubmitted && isCaseStartedOrFilled(c);
               return (
                 <button
                   key={c.id}
                   type="button"
-                  disabled={isLockedAhead}
                   onClick={() => void handleSelectCase(i)}
                   title={
                     isSubmitted
-                      ? `Case ${i + 1} submitted (locked read-only)`
-                      : isLockedAhead
-                      ? `Complete Case ${maxUnlockedIndex + 1} first to unlock Case ${i + 1}`
+                      ? `Case ${i + 1} submitted (read-only)`
+                      : hasDraft
+                      ? `Case ${i + 1} (draft saved)`
                       : `Case ${i + 1}`
                   }
-                  className={`h-8 px-2.5 rounded text-xs font-mono font-bold inline-flex items-center justify-center gap-1 transition-colors ${
-                    isLockedAhead
-                      ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                      : i === currentCaseIndex
-                      ? 'bg-slate-900 text-white cursor-pointer'
+                  className={`h-8 px-2.5 rounded text-xs font-mono font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                    i === currentCaseIndex
+                      ? 'bg-slate-900 text-white'
                       : isSubmitted
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 cursor-pointer'
-                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100 cursor-pointer'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100'
+                      : hasDraft
+                      ? 'bg-teal-50 text-teal-800 border border-teal-300 hover:bg-teal-100'
+                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
                   }`}
                 >
-                  {isLockedAhead && <Lock className="w-3 h-3" />}
                   {isSubmitted && i !== currentCaseIndex && <Check className="w-3 h-3 text-emerald-700" />}
                   <span>{i + 1}</span>
                 </button>
@@ -616,6 +663,14 @@ export const Stage6AiSimulation: React.FC<Stage6AiSimulationProps> = ({
             })}
           </div>
         </div>
+
+        {!isDemoMode && !canPersistLive && (
+          <div className="mt-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+            <strong className="font-semibold text-amber-900">Free Navigation Preview:</strong>{' '}
+            {submissionBlockedMessage ||
+              'You can browse all 5 CDSS cases and draft responses freely. To save and submit responses for the study, complete Consent (Stage 3), Registration (Stage 4), and Questionnaire (Stage 5) first.'}
+          </div>
+        )}
 
         {/* SIDE-BY-SIDE: CLINICAL CASE (LEFT) + INTERACTIVE CDSS CHATBOT (RIGHT) */}
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

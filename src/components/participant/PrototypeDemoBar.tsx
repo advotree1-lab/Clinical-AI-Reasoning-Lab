@@ -4,8 +4,7 @@ import {
   CheckCircle2,
   RotateCcw,
   ChevronDown,
-  ChevronUp,
-  Lock
+  ChevronUp
 } from 'lucide-react';
 import { Participant } from '../../types';
 
@@ -21,7 +20,6 @@ interface PrototypeDemoBarProps {
 
 export const PrototypeDemoBar: React.FC<PrototypeDemoBarProps> = ({
   currentStage,
-  maxAccessibleStage = 8,
   onJumpToStage,
   onQuickFillStep,
   onLoadCompleteSession,
@@ -106,25 +104,20 @@ export const PrototypeDemoBar: React.FC<PrototypeDemoBarProps> = ({
             </span>
             {stageNames.map(s => {
               const isActive = currentStage === s.num;
-              const isLocked = s.num > maxAccessibleStage;
               return (
                 <button
                   key={s.num}
                   type="button"
-                  disabled={isLocked}
                   onClick={() => onJumpToStage(s.num)}
-                  title={isLocked ? `Complete earlier stages to unlock ${s.label}` : `Go to Stage ${s.num}: ${s.label}`}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs transition-colors whitespace-nowrap ${
+                  title={`Go to Stage ${s.num}: ${s.label}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs transition-colors whitespace-nowrap cursor-pointer ${
                     isActive
-                      ? 'bg-slate-100 text-slate-900 font-bold cursor-pointer'
-                      : isLocked
-                      ? 'text-slate-600 cursor-not-allowed opacity-60'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer'
+                      ? 'bg-slate-100 text-slate-900 font-bold'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
                   }`}
                 >
                   <span className="font-mono text-[10px] opacity-70">{s.num}.</span>
                   <span>{s.label}</span>
-                  {isLocked && <Lock className="w-2.5 h-2.5 ml-0.5 opacity-70" />}
                 </button>
               );
             })}

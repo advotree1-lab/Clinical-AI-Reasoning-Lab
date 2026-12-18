@@ -1,12 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowRight, ArrowLeft } from 'lucide-react';
 
+export interface ConsentDraft {
+  agreedTerms: boolean;
+  agreedAnonymous: boolean;
+  agreedSimulated: boolean;
+}
+
 interface Stage2ConsentProps {
   onConsent: () => void;
   onBack: () => void;
   protocolNumber: string;
   isDemoMode: boolean;
   initialConsented?: boolean;
+  draft?: ConsentDraft;
+  onDraftChange?: (next: ConsentDraft) => void;
 }
 
 export const Stage2Consent: React.FC<Stage2ConsentProps> = ({
@@ -14,17 +22,35 @@ export const Stage2Consent: React.FC<Stage2ConsentProps> = ({
   onBack,
   protocolNumber,
   isDemoMode,
-  initialConsented = false
+  initialConsented = false,
+  draft,
+  onDraftChange
 }) => {
-  const [agreedTerms, setAgreedTerms] = useState(initialConsented);
-  const [agreedAnonymous, setAgreedAnonymous] = useState(initialConsented);
-  const [agreedSimulated, setAgreedSimulated] = useState(initialConsented);
+  const [localDraft, setLocalDraft] = useState<ConsentDraft>({
+    agreedTerms: initialConsented,
+    agreedAnonymous: initialConsented,
+    agreedSimulated: initialConsented
+  });
+
+  const activeDraft = draft ?? localDraft;
+  const { agreedTerms, agreedAnonymous, agreedSimulated } = activeDraft;
+
+  const updateField = (field: keyof ConsentDraft, checked: boolean) => {
+    const next: ConsentDraft = { ...activeDraft, [field]: checked };
+    if (onDraftChange) {
+      onDraftChange(next);
+    } else {
+      setLocalDraft(next);
+    }
+  };
 
   useEffect(() => {
     if (initialConsented) {
-      setAgreedTerms(true);
-      setAgreedAnonymous(true);
-      setAgreedSimulated(true);
+      setLocalDraft({
+        agreedTerms: true,
+        agreedAnonymous: true,
+        agreedSimulated: true
+      });
     }
   }, [initialConsented]);
 
@@ -95,7 +121,7 @@ export const Stage2Consent: React.FC<Stage2ConsentProps> = ({
             <input
               type="checkbox"
               checked={agreedTerms}
-              onChange={(e) => setAgreedTerms(e.target.checked)}
+              onChange={(e) => updateField('agreedTerms', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
             <span className="text-xs text-slate-800 leading-normal font-medium">
@@ -107,7 +133,7 @@ export const Stage2Consent: React.FC<Stage2ConsentProps> = ({
             <input
               type="checkbox"
               checked={agreedAnonymous}
-              onChange={(e) => setAgreedAnonymous(e.target.checked)}
+              onChange={(e) => updateField('agreedAnonymous', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
             <span className="text-xs text-slate-800 leading-normal font-medium">
@@ -119,7 +145,7 @@ export const Stage2Consent: React.FC<Stage2ConsentProps> = ({
             <input
               type="checkbox"
               checked={agreedSimulated}
-              onChange={(e) => setAgreedSimulated(e.target.checked)}
+              onChange={(e) => updateField('agreedSimulated', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
             <span className="text-xs text-slate-800 leading-normal font-medium">

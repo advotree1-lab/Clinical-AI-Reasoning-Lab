@@ -1,31 +1,60 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 
+export interface EligibilityDraft {
+  isMedicalDoctor: boolean;
+  isClinicallyActive: boolean;
+  willAvoidExternalAi: boolean;
+  firstTimeParticipant: boolean;
+}
+
 interface Stage2EligibilityProps {
   onConfirmEligible: () => void;
   onBack: () => void;
   isDemoMode: boolean;
   initialConfirmed?: boolean;
+  draft?: EligibilityDraft;
+  onDraftChange?: (next: EligibilityDraft) => void;
 }
 
 export const Stage2Eligibility: React.FC<Stage2EligibilityProps> = ({
   onConfirmEligible,
   onBack,
   isDemoMode,
-  initialConfirmed = false
+  initialConfirmed = false,
+  draft,
+  onDraftChange
 }) => {
-  const [isMedicalDoctor, setIsMedicalDoctor] = useState(initialConfirmed);
-  const [isClinicallyActive, setIsClinicallyActive] = useState(initialConfirmed);
-  const [willAvoidExternalAi, setWillAvoidExternalAi] = useState(initialConfirmed);
-  const [firstTimeParticipant, setFirstTimeParticipant] = useState(initialConfirmed);
+  const [localDraft, setLocalDraft] = useState<EligibilityDraft>({
+    isMedicalDoctor: initialConfirmed,
+    isClinicallyActive: initialConfirmed,
+    willAvoidExternalAi: initialConfirmed,
+    firstTimeParticipant: initialConfirmed
+  });
   const [declinedEligibility, setDeclinedEligibility] = useState(false);
+
+  const activeDraft = draft ?? localDraft;
+  const { isMedicalDoctor, isClinicallyActive, willAvoidExternalAi, firstTimeParticipant } = activeDraft;
+
+  const updateField = (field: keyof EligibilityDraft, checked: boolean) => {
+    const next: EligibilityDraft = { ...activeDraft, [field]: checked };
+    if (onDraftChange) {
+      onDraftChange(next);
+    } else {
+      setLocalDraft(next);
+    }
+    setDeclinedEligibility(false);
+  };
 
   useEffect(() => {
     if (initialConfirmed) {
-      setIsMedicalDoctor(true);
-      setIsClinicallyActive(true);
-      setWillAvoidExternalAi(true);
-      setFirstTimeParticipant(true);
+      const confirmed: EligibilityDraft = {
+        isMedicalDoctor: true,
+        isClinicallyActive: true,
+        willAvoidExternalAi: true,
+        firstTimeParticipant: true
+      };
+      setLocalDraft(confirmed);
       setDeclinedEligibility(false);
     }
   }, [initialConfirmed]);
@@ -56,10 +85,7 @@ export const Stage2Eligibility: React.FC<Stage2EligibilityProps> = ({
             <input
               type="checkbox"
               checked={isMedicalDoctor}
-              onChange={(e) => {
-                setIsMedicalDoctor(e.target.checked);
-                setDeclinedEligibility(false);
-              }}
+              onChange={(e) => updateField('isMedicalDoctor', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
             />
             <span className="text-xs sm:text-sm text-slate-800 leading-snug">
@@ -71,10 +97,7 @@ export const Stage2Eligibility: React.FC<Stage2EligibilityProps> = ({
             <input
               type="checkbox"
               checked={isClinicallyActive}
-              onChange={(e) => {
-                setIsClinicallyActive(e.target.checked);
-                setDeclinedEligibility(false);
-              }}
+              onChange={(e) => updateField('isClinicallyActive', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
             />
             <span className="text-xs sm:text-sm text-slate-800 leading-snug">
@@ -86,10 +109,7 @@ export const Stage2Eligibility: React.FC<Stage2EligibilityProps> = ({
             <input
               type="checkbox"
               checked={willAvoidExternalAi}
-              onChange={(e) => {
-                setWillAvoidExternalAi(e.target.checked);
-                setDeclinedEligibility(false);
-              }}
+              onChange={(e) => updateField('willAvoidExternalAi', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
             />
             <span className="text-xs sm:text-sm text-slate-800 leading-snug">
@@ -101,10 +121,7 @@ export const Stage2Eligibility: React.FC<Stage2EligibilityProps> = ({
             <input
               type="checkbox"
               checked={firstTimeParticipant}
-              onChange={(e) => {
-                setFirstTimeParticipant(e.target.checked);
-                setDeclinedEligibility(false);
-              }}
+              onChange={(e) => updateField('firstTimeParticipant', e.target.checked)}
               className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
             />
             <span className="text-xs sm:text-sm text-slate-800 leading-snug">
