@@ -4,6 +4,7 @@ export type AuthSessionType = 'none' | 'anonymous_participant' | 'authenticated_
 
 export type RequestedRouteIntent =
   | 'home'
+  | 'debriefing'
   | 'pi_login'
   | 'researcher_login'
   | 'pi_dashboard'
@@ -20,6 +21,13 @@ export function detectRequestedRouteFromLocation(
   const normalizedHash = hash.toLowerCase();
   const portalParam = new URLSearchParams(search).get('portal')?.toLowerCase();
 
+  if (
+    normalizedHash.includes('debriefing') ||
+    path.includes('/debriefing') ||
+    portalParam === 'debriefing'
+  ) {
+    return 'debriefing';
+  }
   if (
     normalizedHash.includes('participant') ||
     path.includes('participant') ||
@@ -88,12 +96,12 @@ export type NonTeamRouteDecision =
   | {
       kind: 'participant_resume_incomplete';
       view: 'participant_session';
-      hash: '#/participant-session';
+      hash: '#/participant-session' | '#/debriefing';
     }
   | {
       kind: 'participant_direct_entry';
       view: 'participant_session';
-      hash: '#/participant-session' | '#/';
+      hash: '#/participant-session' | '#/' | '#/debriefing';
       shouldResetSession: boolean;
       shouldValidateUrlRef: boolean;
       preserveStoredTokens: boolean;
@@ -125,12 +133,14 @@ export function resolveNonTeamRoute(params: {
     };
   }
 
+  const wantsDebriefing = requested === 'debriefing';
+
   if (sessionType === 'anonymous_participant') {
     if (hasParticipantSnapshot && !participantCompleted) {
       return {
         kind: 'participant_resume_incomplete',
         view: 'participant_session',
-        hash: '#/participant-session'
+        hash: wantsDebriefing ? '#/debriefing' : '#/participant-session'
       };
     }
 
@@ -139,7 +149,11 @@ export function resolveNonTeamRoute(params: {
       return {
         kind: 'participant_direct_entry',
         view: 'participant_session',
-        hash: hasUrlRefToken ? '#/participant-session' : '#/',
+        hash: wantsDebriefing
+          ? '#/debriefing'
+          : hasUrlRefToken
+          ? '#/participant-session'
+          : '#/',
         shouldResetSession: true,
         shouldValidateUrlRef: hasUrlRefToken,
         preserveStoredTokens: false
@@ -151,18 +165,22 @@ export function resolveNonTeamRoute(params: {
     return {
       kind: 'participant_direct_entry',
       view: 'participant_session',
-      hash: hasUrlRefToken || hasSupervisedFlag ? '#/participant-session' : '#/',
+      hash: wantsDebriefing
+        ? '#/debriefing'
+        : hasUrlRefToken || hasSupervisedFlag
+        ? '#/participant-session'
+        : '#/',
       shouldResetSession: false,
       shouldValidateUrlRef: hasUrlRefToken,
       preserveStoredTokens: true
     };
   }
 
-  // No active session yet: open Step 1 (Welcome) directly and silently establish anonymous auth.
+  // No active session yet: open Step 1 (Welcome) directly (or Debriefing if #/debriefing requested).
   return {
     kind: 'participant_direct_entry',
     view: 'participant_session',
-    hash: hasUrlRefToken ? '#/participant-session' : '#/',
+    hash: wantsDebriefing ? '#/debriefing' : hasUrlRefToken ? '#/participant-session' : '#/',
     shouldResetSession: false,
     shouldValidateUrlRef: hasUrlRefToken,
     preserveStoredTokens: false

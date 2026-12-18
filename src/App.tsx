@@ -63,7 +63,7 @@ function updateUrlHashSafely(targetHash: string, clearRefParam: boolean = false)
   try {
     const url = new URL(window.location.href);
     const normalizedPath = url.pathname.replace(
-      /\/(participant|participant-session|pi|pi-login|pi-dashboard|researcher|researcher-login|researcher-dashboard|enroll|enrollment-prep)\/?$/i,
+      /\/(participant|participant-session|debriefing|pi|pi-login|pi-dashboard|researcher|researcher-login|researcher-dashboard|enroll|enrollment-prep)\/?$/i,
       '/'
     );
     url.searchParams.delete('portal');
@@ -102,6 +102,9 @@ export default function App() {
   const [participantCases, setParticipantCases] = useState<ParticipantClinicalCase[]>([]);
   const [liveCasesLoading, setLiveCasesLoading] = useState<boolean>(false);
   const [liveCasesError, setLiveCasesError] = useState<string | null>(null);
+  const [openDebriefingInitially, setOpenDebriefingInitially] = useState<boolean>(
+    () => detectRequestedRoute() === 'debriefing'
+  );
 
   const loadParticipantCasesFromSupabase = useCallback(async () => {
     if (!researchStore.isLiveSupabaseAvailable()) return;
@@ -175,8 +178,9 @@ export default function App() {
         setAppView(staffRoute.view);
         updateUrlHashSafely(staffRoute.hash);
       } else {
+        setOpenDebriefingInitially(requested === 'debriefing');
         setAppView('participant_session');
-        updateUrlHashSafely('#/');
+        updateUrlHashSafely(requested === 'debriefing' ? '#/debriefing' : '#/');
       }
       setAuthBootstrapped(true);
       return;
@@ -281,6 +285,7 @@ export default function App() {
         if (urlRefToken) {
           setSupervisedToken(urlRefToken);
         }
+        setOpenDebriefingInitially(requested === 'debriefing');
         setAppView('participant_session');
         updateUrlHashSafely(decision.hash);
         void loadParticipantCasesFromSupabase();
@@ -308,6 +313,7 @@ export default function App() {
       }
 
       setTeamMember(null);
+      setOpenDebriefingInitially(requested === 'debriefing');
       if (decision.shouldValidateUrlRef && urlRefToken) {
         await validateAndEnterWithUrlRef(urlRefToken);
       } else {
@@ -466,6 +472,7 @@ export default function App() {
     setSupervisedToken(null);
     setSupervisedHandoffToken(null);
     setSupervisedValidation(null);
+    setOpenDebriefingInitially(false);
     setParticipantCases([]);
     setParticipantSessionNonce(n => n + 1);
     setAppView('participant_session');
@@ -488,6 +495,7 @@ export default function App() {
     setSupervisedToken(null);
     setSupervisedHandoffToken(null);
     setSupervisedValidation(null);
+    setOpenDebriefingInitially(false);
     setParticipantCases([]);
     updateUrlHashSafely('#/withdrawn', true);
   };
@@ -526,6 +534,7 @@ export default function App() {
             cases={participantCases}
             casesLoading={liveCasesLoading}
             casesError={liveCasesError}
+            openDebriefingInitially={openDebriefingInitially}
             initialReferralToken={supervisedToken}
             initialSupervisedHandoffToken={supervisedHandoffToken}
             initialReferralValidation={supervisedValidation}

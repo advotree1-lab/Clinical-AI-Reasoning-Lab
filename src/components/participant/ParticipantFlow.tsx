@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Check, LogOut } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { BookOpen, Check, LogOut } from 'lucide-react';
 import {
   Participant,
   QuestionnaireResponse,
@@ -40,6 +40,7 @@ interface ParticipantFlowProps {
   cases: ParticipantClinicalCase[];
   casesLoading?: boolean;
   casesError?: string | null;
+  openDebriefingInitially?: boolean;
   initialReferralToken?: string | null;
   initialSupervisedHandoffToken?: string | null;
   initialReferralValidation?: RecruitmentTokenValidation | null;
@@ -72,13 +73,16 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   cases,
   casesLoading = false,
   casesError = null,
+  openDebriefingInitially = false,
   initialReferralToken = undefined,
   initialSupervisedHandoffToken = undefined,
   initialReferralValidation = null,
   onCompleteReturnToLogin,
   onSelfWithdrawComplete
 }) => {
-  const [stage, setStage] = useState<number>(1);
+  const [stage, setStage] = useState<number>(() => (openDebriefingInitially ? 8 : 1));
+  const [lastStudyStage, setLastStudyStage] = useState<number>(1);
+  const preferDebriefingOnRestoreRef = useRef<boolean>(openDebriefingInitially);
   const [eligibilityConfirmed, setEligibilityConfirmed] = useState<boolean>(false);
   const [consentConfirmed, setConsentConfirmed] = useState<boolean>(false);
   const [registrationConfirmed, setRegistrationConfirmed] = useState<boolean>(false);
@@ -156,6 +160,19 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     }
   }, [initialReferralValidation]);
 
+  useEffect(() => {
+    if (openDebriefingInitially) {
+      preferDebriefingOnRestoreRef.current = true;
+      setStage(8);
+    }
+  }, [openDebriefingInitially]);
+
+  useEffect(() => {
+    if (stage >= 1 && stage <= 7) {
+      setLastStudyStage(stage);
+    }
+  }, [stage]);
+
   const simCases = cases.filter(c => c.stage === 'ai_simulation');
   const postAiCases = cases.filter(c => c.stage === 'post_ai');
 
@@ -194,7 +211,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
       setRestoredAiInteractions([]);
       setRestoredFollowupEvents([]);
       setRestoredVignetteAnswers([]);
-      setStage(1);
+      setLastStudyStage(1);
+      setStage(preferDebriefingOnRestoreRef.current ? 8 : 1);
       return;
     }
 
@@ -241,7 +259,11 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           setRestoredAiInteractions(snapshot.aiInteractions);
           setRestoredFollowupEvents(snapshot.followupEvents);
           setRestoredVignetteAnswers(snapshot.vignetteAnswers);
-          setStage(dbStageToUiStep(p.currentStage, p.completed));
+          const resumedStage = dbStageToUiStep(p.currentStage, p.completed);
+          if (resumedStage >= 1 && resumedStage <= 7) {
+            setLastStudyStage(resumedStage);
+          }
+          setStage(preferDebriefingOnRestoreRef.current ? 8 : resumedStage);
         } else {
           if (referralToken) {
             try {
@@ -268,7 +290,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           setRestoredAiInteractions([]);
           setRestoredFollowupEvents([]);
           setRestoredVignetteAnswers([]);
-          setStage(1);
+          setStage(preferDebriefingOnRestoreRef.current ? 8 : 1);
         }
       } catch (err) {
         if (active) {
@@ -360,6 +382,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   const canAccessStep = (targetStep: number): boolean => targetStep >= 1 && targetStep <= 8;
 
   const maxAccessibleStage = 8;
+
+  const isStudyFormallyComplete = Boolean(currentParticipant && isStep7Done);
 
   const ensureDemoParticipant = (draftOverride?: RegistrationProfileDraft | null): Participant => {
     const activeDraft = draftOverride ?? registrationDraft;
@@ -540,6 +564,7 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
   const handleJumpToStage = (targetStage: number) => {
     if (selfWithdrawLockRef.current || hasSelfWithdrawn || isSelfWithdrawing) return;
     if (!canAccessStep(targetStage)) return;
+    preferDebriefingOnRestoreRef.current = targetStage === 8;
     setStageError(null);
     setStage(targetStage);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1045,6 +1070,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     setRestoredAiInteractions([]);
     setRestoredFollowupEvents([]);
     setRestoredVignetteAnswers([]);
+    setLastStudyStage(1);
+    preferDebriefingOnRestoreRef.current = false;
     setStage(1);
     onCompleteReturnToLogin?.();
   };
@@ -1146,6 +1173,8 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
     setRestoredAiInteractions([]);
     setRestoredFollowupEvents([]);
     setRestoredVignetteAnswers([]);
+    setLastStudyStage(1);
+    preferDebriefingOnRestoreRef.current = false;
     setStageError(null);
     setShowSelfWithdrawConfirm(false);
     setSelfWithdrawSignOutError(signOutErrorMessage);
@@ -1438,16 +1467,32 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
             })}
           </div>
 
-          {canSelfWithdrawOnCurrentScreen && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleOpenSelfWithdrawModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors shrink-0 cursor-pointer"
+              onClick={() => handleJumpToStage(8)}
+              aria-current={stage === 8 ? 'page' : undefined}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 cursor-pointer ${
+                stage === 8
+                  ? 'text-teal-900 bg-teal-50 border-teal-300 shadow-2xs'
+                  : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Withdraw from Study</span>
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Debriefing</span>
             </button>
-          )}
+
+            {canSelfWithdrawOnCurrentScreen && (
+              <button
+                type="button"
+                onClick={handleOpenSelfWithdrawModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Withdraw from Study</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1805,7 +1850,9 @@ export const ParticipantFlow: React.FC<ParticipantFlowProps> = ({
           <Stage8Debriefing
             participant={currentParticipant}
             institutionName={settings.institutionName}
-            isStudyComplete={Boolean(currentParticipant && isStep7Done)}
+            isStudyComplete={isStudyFormallyComplete}
+            returnStage={lastStudyStage}
+            onReturnToStudy={() => handleJumpToStage(lastStudyStage)}
             stageChecklist={
               [
                 {

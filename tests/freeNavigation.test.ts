@@ -123,12 +123,12 @@ test('Critical research-data safeguards: consent required before enrollment, no 
     'Stage 7 preview must not run active timers before enrollment'
   );
 
-  // Stage 8 must render honest incomplete checklist instead of fake completion/debriefing
+  // Stage 8 must render the full debriefing immediately without fabricating completion/archived status
   assert.ok(
-    stage8.includes('if (!isStudyComplete || !participant)') &&
-      stage8.includes('Study Not Yet Complete') &&
-      stage8.includes('INCOMPLETE'),
-    'Stage 8 must never fabricate study completion when opened before all submissions finish'
+    !stage8.includes('Study Not Yet Complete — Final Debriefing Not Yet Available') &&
+      stage8.includes('const showCompletedRecord = Boolean(isStudyComplete && participant);') &&
+      stage8.includes('{showCompletedRecord && ('),
+    'Stage 8 must show the full debriefing immediately while gating completion badges and archived status on actual completion'
   );
 
   // Self-withdrawal button must remain active on Stages 1–7 and hidden on Stage 8 / completed
